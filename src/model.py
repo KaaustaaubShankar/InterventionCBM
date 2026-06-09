@@ -173,7 +173,7 @@ class FirstOrderANFISClassifier(nn.Module):
         # Gaussian membership, aggregated across concepts via log-mean
         membership = torch.exp(-0.5 * ((x - centers) / sigmas).pow(2))  # (B, C, R, M)
         log_firing = torch.log(membership.clamp_min(1e-6)).mean(dim=-1)  # (B, C, R)
-        rule_weights = torch.softmax(log_firing, dim=-1)                 # (B, C, R)
+        rule_weights = torch.exp(log_firing)                             # (B, C, R) — geometric mean membership, gates output
 
         # First-order consequent: w · x + b
         w = self.rule_consequent_w.unsqueeze(0)   # (1, C, R, M)
