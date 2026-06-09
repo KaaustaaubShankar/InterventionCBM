@@ -154,8 +154,11 @@ class FirstOrderANFISClassifier(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        nn.init.normal_(self.rule_centers, mean=0.5, std=0.15)
-        self.rule_centers.data.clamp_(0.0, 1.0)
+        # Initialise centres uniformly in [0, 1] so rules start distributed
+        # across both binary poles rather than clustered at 0.5.
+        nn.init.uniform_(self.rule_centers, 0.0, 1.0)
+        # Start with narrow-ish widths (softplus(0) ≈ 0.69 → sigma ≈ 0.69)
+        # so memberships are sensitive to binary inputs from the start.
         nn.init.constant_(self.rule_log_sigmas, 0.0)
         nn.init.uniform_(self.rule_consequent_w, -0.5, 0.5)
         # Spread initial biases so classes are distinguishable at init
@@ -170,10 +173,14 @@ class FirstOrderANFISClassifier(nn.Module):
         sigmas = F.softplus(self.rule_log_sigmas).unsqueeze(0) + 1e-6  # (1, C, R, M)
         x = concepts.unsqueeze(1).unsqueeze(2)            # (B, 1, 1, M)
 
-        # Gaussian membership, aggregated across concepts via log-mean
+        # Gaussian membership per concept, then arithmetic mean across concepts.
+        # Arithmetic mean avoids the geometric mean collapse: with K=112 binary-ish
+        # inputs, the geometric mean (exp of log-mean) drives all firing strengths
+        # to ~0 whenever any irrelevant concept has low membership, destroying the
+        # gate.  Arithmetic mean stays in (0, 1] and aggregates like a soft majority
+        # vote: the gate is strong when most relevant concepts match the prototype.
         membership = torch.exp(-0.5 * ((x - centers) / sigmas).pow(2))  # (B, C, R, M)
-        log_firing = torch.log(membership.clamp_min(1e-6)).mean(dim=-1)  # (B, C, R)
-        rule_weights = torch.exp(log_firing)                             # (B, C, R) — geometric mean membership, gates output
+        rule_weights = membership.mean(dim=-1)                           # (B, C, R) — arithmetic mean, stable gate
 
         # First-order consequent: w · x + b
         w = self.rule_consequent_w.unsqueeze(0)   # (1, C, R, M)
