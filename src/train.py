@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 # project imports
@@ -91,19 +92,26 @@ def binary_accuracy(concept_probs: torch.Tensor, attr_labels: torch.Tensor) -> f
 # Loss builder
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_concept_criteria(
+def build_concept_weights(
     imbalance_weights: list[float],
     device: torch.device,
-) -> list[nn.BCEWithLogitsLoss]:
-    """One weighted BCEWithLogitsLoss per concept (matching 'weighted_loss=multiple')."""
-    criteria = []
-    for w in imbalance_weights:
-        criteria.append(
-            nn.BCEWithLogitsLoss(
-                weight=torch.tensor([w], dtype=torch.float32, device=device)
-            )
-        )
-    return criteria
+) -> torch.Tensor:
+    """Per-concept positive-class weights as a (K,) tensor for vectorised BCE."""
+    return torch.tensor(imbalance_weights, dtype=torch.float32, device=device)
+
+
+def concept_bce(
+    logits: torch.Tensor,   # (B, K)
+    labels: torch.Tensor,   # (B, K)
+    weights: torch.Tensor,  # (K,)
+) -> torch.Tensor:
+    """Vectorised equivalent of Σ_k BCEWithLogitsLoss(weight=w_k)(logits[:,k], labels[:,k]).
+
+    Matches the original per-concept weighted loss without a Python loop:
+      raw (B, K) → weight-scale each concept → mean over batch → sum over concepts.
+    """
+    raw = F.binary_cross_entropy_with_logits(logits, labels, reduction="none")  # (B, K)
+    return (raw * weights).mean(dim=0).sum()  # scalar
 
 
 def compute_loss(
@@ -111,7 +119,7 @@ def compute_loss(
     class_labels: torch.Tensor,
     attr_labels: torch.Tensor,
     task_criterion: nn.CrossEntropyLoss,
-    concept_criteria: list[nn.BCEWithLogitsLoss],
+    concept_weights: torch.Tensor,  # (K,)
     attr_loss_weight: float,
     normalize_loss: bool,
     is_training: bool,
@@ -120,31 +128,30 @@ def compute_loss(
 
     During training:
         L = (1.0 * L_task_main + 0.4 * L_task_aux)
-          + λ * Σ_k (1.0 * L_concept_k_main + 0.4 * L_concept_k_aux)
+          + λ * (1.0 * L_concept_main + 0.4 * L_concept_aux)
 
     With normalize_loss:
         L = L / (1 + λ * K)
 
     During eval (no aux):
-        L = L_task_main + λ * Σ_k L_concept_k_main
+        L = L_task_main + λ * L_concept_main
     """
-    K = len(concept_criteria)
+    K = concept_weights.shape[0]
 
     # ── task loss ─────────────────────────────────────────────────────────
     l_task = task_criterion(out["class_logits"], class_labels)
     if is_training and "aux_class_logits" in out:
         l_task = l_task + 0.4 * task_criterion(out["aux_class_logits"], class_labels)
 
-    # ── concept loss ──────────────────────────────────────────────────────
+    # ── concept loss (fully vectorised — no Python loop) ──────────────────
     l_concepts = torch.tensor(0.0, device=class_labels.device)
     if attr_loss_weight > 0:
-        main_logits = out["concept_logits"]   # (B, K)
-        for k, crit in enumerate(concept_criteria):
-            l_k = crit(main_logits[:, k], attr_labels[:, k])
-            if is_training and "aux_concept_logits" in out:
-                aux_logits = out["aux_concept_logits"]
-                l_k = l_k + 0.4 * crit(aux_logits[:, k], attr_labels[:, k])
-            l_concepts = l_concepts + attr_loss_weight * l_k
+        l_concepts = concept_bce(out["concept_logits"], attr_labels, concept_weights)
+        if is_training and "aux_concept_logits" in out:
+            l_concepts = l_concepts + 0.4 * concept_bce(
+                out["aux_concept_logits"], attr_labels, concept_weights
+            )
+        l_concepts = attr_loss_weight * l_concepts
 
     total = l_task + l_concepts
     if normalize_loss:
@@ -161,7 +168,7 @@ def run_epoch(
     loader: DataLoader,
     optimizer: torch.optim.Optimizer | None,
     task_criterion: nn.CrossEntropyLoss,
-    concept_criteria: list[nn.BCEWithLogitsLoss],
+    concept_weights: torch.Tensor,
     attr_loss_weight: float,
     normalize_loss: bool,
     device: torch.device,
@@ -191,7 +198,7 @@ def run_epoch(
 
             loss = compute_loss(
                 out, class_labels, attr_labels,
-                task_criterion, concept_criteria,
+                task_criterion, concept_weights,
                 attr_loss_weight, normalize_loss,
                 is_training=is_training,
             )
@@ -252,7 +259,7 @@ def train(args: argparse.Namespace) -> None:
     # ── loss ──────────────────────────────────────────────────────────────
     imbalance_weights = find_class_imbalance(data_dir / "train.pkl")
     task_criterion = nn.CrossEntropyLoss()
-    concept_criteria = build_concept_criteria(imbalance_weights, device)
+    concept_weights = build_concept_weights(imbalance_weights, device)
 
     # ── model ─────────────────────────────────────────────────────────────
     model = JointCBM(
@@ -311,7 +318,7 @@ def train(args: argparse.Namespace) -> None:
         # ── train ─────────────────────────────────────────────────────────
         train_metrics = run_epoch(
             model, train_loader, optimizer,
-            task_criterion, concept_criteria,
+            task_criterion, concept_weights,
             args.attr_loss_weight, args.normalize_loss,
             device, is_training=True,
         )
@@ -319,7 +326,7 @@ def train(args: argparse.Namespace) -> None:
         # ── val ───────────────────────────────────────────────────────────
         val_metrics = run_epoch(
             model, val_loader, None,
-            task_criterion, concept_criteria,
+            task_criterion, concept_weights,
             args.attr_loss_weight, args.normalize_loss,
             device, is_training=False,
         )
@@ -397,9 +404,8 @@ def parse_args() -> argparse.Namespace:
                    help="C→Y classifier: 'linear' (112→200) or 'anfis'")
     p.add_argument("--num_rules",   type=int, default=4,
                    help="Number of ANFIS rules per class (ignored for linear)")
-    p.add_argument("--freeze_backbone", action="store_true", default=True,
-                   help="Freeze InceptionV3 conv layers (only train FC heads)")
-    p.add_argument("--no_freeze_backbone", dest="freeze_backbone", action="store_false")
+    p.add_argument("--freeze_backbone", action="store_true", default=False,
+                   help="Freeze InceptionV3 conv layers; default is end-to-end finetuning")
 
     # ── optimisation (canonical joint-sigmoid defaults) ───────────────────
     p.add_argument("--lr",               type=float, default=0.001)

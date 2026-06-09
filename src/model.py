@@ -25,7 +25,7 @@ class InceptionV3Encoder(nn.Module):
     def __init__(
         self,
         pretrained: bool = True,
-        freeze_backbone: bool = True,
+        freeze_backbone: bool = False,
     ):
         super().__init__()
 
@@ -79,7 +79,7 @@ class ConceptPredictor(nn.Module):
         self,
         num_concepts: int,
         pretrained: bool = True,
-        freeze_backbone: bool = True,
+        freeze_backbone: bool = False,
     ):
         super().__init__()
 
@@ -213,7 +213,7 @@ class JointCBM(nn.Module):
         num_concepts: int,
         num_classes: int,
         pretrained: bool = True,
-        freeze_backbone: bool = True,
+        freeze_backbone: bool = False,
         num_rules: int = 4,
         classifier_kind: str = "linear",
     ):
