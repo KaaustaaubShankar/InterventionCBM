@@ -507,3 +507,8 @@ def parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     main(parse_args())
+
+
+python src/eval_noise_robustness.py \
+    --linear_ckpt  outputs/independent/seed_1/stage2_linear/best_model_1.pth \
+    --out_dir     outputs/noise_robustness_linear
