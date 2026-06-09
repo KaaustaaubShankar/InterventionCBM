@@ -1,0 +1,290 @@
+"""
+eval_sequential.py — Full sequential pipeline evaluation.
+
+Runs the complete X → C → Y pipeline on the test set and compares:
+  - Linear C→Y   on predicted concepts  (sequential model)
+  - ANFIS  C→Y   on predicted concepts  (sequential model)
+  - Linear C→Y   on GT concepts         (independent upper bound)
+  - ANFIS  C→Y   on GT concepts         (independent upper bound)
+
+Also reports concept prediction accuracy so you can see how much of the
+task-accuracy gap comes from concept noise vs. classifier capacity.
+
+Usage:
+    python src/eval_sequential.py \\
+        --stage1_ckpt  outputs/independent/seed_1/stage1/best_model_1.pth \\
+        --linear_ckpt  outputs/independent/seed_1/stage2/best_model_1.pth \\
+        --anfis_ckpt   outputs/independent/seed_1/stage2/best_model_1.pth
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pickle
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, TensorDataset
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+
+from model import ConceptClassifier, FirstOrderANFISClassifier, ConceptPredictor
+from data  import N_CLASSES, N_CONCEPTS, load_data
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Data helpers
+# ─────────────────────────────────────────────────────────────────────────────
+
+def load_gt(pkl_paths: list[Path]) -> tuple[torch.Tensor, torch.Tensor]:
+    concepts, labels = [], []
+    for p in pkl_paths:
+        with open(p, "rb") as f:
+            data = pickle.load(f)
+        for rec in data:
+            concepts.append(rec["attribute_label"])
+            labels.append(rec["class_label"])
+    return (
+        torch.tensor(concepts, dtype=torch.float32),
+        torch.tensor(labels,   dtype=torch.long),
+    )
+
+
+@torch.no_grad()
+def predict_concepts(
+    ckpt: Path,
+    pkl_paths: list[Path],
+    image_root: Path,
+    batch_size: int,
+    num_workers: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run Stage-1 on images; return (sigmoid_probs [N,112], class_labels [N])."""
+    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+    model.load_state_dict(torch.load(ckpt, map_location=device))
+    model.eval()
+    loader = load_data(pkl_paths, image_root, batch_size, num_workers=num_workers)
+    all_c, all_y = [], []
+    for imgs, ys, _ in loader:
+        logits = model(imgs.to(device))
+        all_c.append(torch.sigmoid(logits).cpu())
+        all_y.append(ys)
+    return torch.cat(all_c), torch.cat(all_y)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Model loading
+# ─────────────────────────────────────────────────────────────────────────────
+
+def load_linear(ckpt: Path, device: torch.device) -> ConceptClassifier:
+    m = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+    m.load_state_dict(torch.load(ckpt, map_location=device))
+    return m
+
+
+def load_anfis(ckpt: Path, num_rules: int, device: torch.device) -> FirstOrderANFISClassifier:
+    m = FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+    m.load_state_dict(torch.load(ckpt, map_location=device))
+    return m
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Evaluation
+# ─────────────────────────────────────────────────────────────────────────────
+
+@torch.no_grad()
+def top1_acc(
+    model: nn.Module,
+    concepts: torch.Tensor,
+    labels: torch.Tensor,
+    device: torch.device,
+    batch_size: int = 512,
+) -> float:
+    model.eval()
+    loader = DataLoader(TensorDataset(concepts, labels),
+                        batch_size=batch_size, shuffle=False)
+    correct = total = 0
+    for c, y in loader:
+        c, y = c.to(device), y.to(device)
+        correct += (model(c).argmax(1) == y).sum().item()
+        total   += y.size(0)
+    return 100.0 * correct / total
+
+
+def concept_accuracy(pred: torch.Tensor, gt: torch.Tensor) -> float:
+    """Binary accuracy of predicted vs GT concepts (threshold at 0.5)."""
+    return ((pred >= 0.5).float() == gt).float().mean().item() * 100.0
+
+
+def per_concept_accuracy(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
+    """Per-concept binary accuracy; returns tensor of shape [112]."""
+    return ((pred >= 0.5).float() == gt).float().mean(dim=0) * 100.0
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Main
+# ─────────────────────────────────────────────────────────────────────────────
+
+def main(args: argparse.Namespace) -> None:
+    torch.manual_seed(0)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Device: {device}\n")
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    data_dir = Path(args.data_dir)
+
+    # ── GT concepts + labels ──────────────────────────────────────────────────
+    print("Loading ground-truth test concepts…")
+    gt_concepts, gt_labels = load_gt([data_dir / "test.pkl"])
+    N = gt_concepts.shape[0]
+    print(f"  {N} test samples\n")
+
+    # ── Predicted concepts ────────────────────────────────────────────────────
+    print("Running Stage-1 inference on test images…")
+    pred_concepts, _ = predict_concepts(
+        Path(args.stage1_ckpt), [data_dir / "test.pkl"],
+        Path(args.image_root), args.batch_size, args.num_workers, device,
+    )
+
+    c_acc = concept_accuracy(pred_concepts, gt_concepts)
+    print(f"  Concept accuracy (mean binary): {c_acc:.2f}%\n")
+
+    # ── Load C→Y models ───────────────────────────────────────────────────────
+    cy_models: dict[str, nn.Module] = {}
+    if args.linear_ckpt:
+        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device)
+    if args.anfis_ckpt:
+        cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device)
+    if not cy_models:
+        raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt")
+
+    # ── Evaluate ──────────────────────────────────────────────────────────────
+    print("=" * 60)
+    print(f"{'Model':<12}  {'Concept src':<16}  {'Test acc':>10}")
+    print("-" * 60)
+
+    results = {}
+    for name, model in cy_models.items():
+        acc_pred = top1_acc(model, pred_concepts, gt_labels, device)
+        acc_gt   = top1_acc(model, gt_concepts,   gt_labels, device)
+        results[name] = {"predicted": acc_pred, "gt": acc_gt}
+        print(f"{name:<12}  {'predicted':<16}  {acc_pred:>9.2f}%")
+        print(f"{name:<12}  {'GT (upper bd)':<16}  {acc_gt:>9.2f}%")
+        print(f"{'':12}  {'gap':<16}  {acc_gt - acc_pred:>+9.2f}pp")
+        print()
+
+    print("=" * 60)
+
+    # Gap between models on predicted concepts
+    if "Linear" in results and "ANFIS" in results:
+        delta = results["ANFIS"]["predicted"] - results["Linear"]["predicted"]
+        print(f"\nANFIS vs Linear on predicted concepts: {delta:+.2f}pp")
+        delta_gt = results["ANFIS"]["gt"] - results["Linear"]["gt"]
+        print(f"ANFIS vs Linear on GT concepts:         {delta_gt:+.2f}pp")
+
+    # ── Per-concept accuracy breakdown ────────────────────────────────────────
+    per_c = per_concept_accuracy(pred_concepts, gt_concepts)
+    worst_k  = per_c.argsort()[:10]
+    best_k   = per_c.argsort(descending=True)[:10]
+    print(f"\nWorst-predicted concepts (Stage-1):")
+    for idx in worst_k:
+        print(f"  concept {idx.item():3d}:  {per_c[idx].item():.1f}%")
+    print(f"\nBest-predicted concepts (Stage-1):")
+    for idx in best_k:
+        print(f"  concept {idx.item():3d}:  {per_c[idx].item():.1f}%")
+
+    # ── Save results ──────────────────────────────────────────────────────────
+    summary = {
+        "concept_accuracy": round(c_acc, 4),
+        "models": {
+            name: {
+                "predicted_concepts_acc": round(v["predicted"], 4),
+                "gt_concepts_acc":        round(v["gt"],        4),
+                "gap_pp":                 round(v["gt"] - v["predicted"], 4),
+            }
+            for name, v in results.items()
+        },
+        "per_concept_accuracy": per_c.tolist(),
+    }
+    out_path = out_dir / "sequential_eval.json"
+    with open(out_path, "w") as f:
+        json.dump(summary, f, indent=2)
+    print(f"\nSaved {out_path}")
+
+    # ── Bar chart ──────────────────────────────────────────────────────────────
+    try:
+        import matplotlib.pyplot as plt
+
+        fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
+
+        # Left: predicted vs GT accuracy per model
+        ax = axes[0]
+        model_names = list(results.keys())
+        x = np.arange(len(model_names))
+        w = 0.35
+        pred_accs = [results[n]["predicted"] for n in model_names]
+        gt_accs   = [results[n]["gt"]        for n in model_names]
+
+        ax.bar(x - w/2, pred_accs, w, label="Predicted concepts", color="#3a7ebf", alpha=0.85)
+        ax.bar(x + w/2, gt_accs,   w, label="GT concepts (upper bd)", color="#5ab55a", alpha=0.85)
+        for i, (p, g) in enumerate(zip(pred_accs, gt_accs)):
+            ax.text(i - w/2, p + 0.5, f"{p:.1f}%", ha="center", va="bottom", fontsize=9)
+            ax.text(i + w/2, g + 0.5, f"{g:.1f}%", ha="center", va="bottom", fontsize=9)
+        ax.set_xticks(x); ax.set_xticklabels(model_names, fontsize=11)
+        ax.set_ylabel("Test accuracy (%)", fontsize=11)
+        ax.set_title("Class accuracy: predicted vs GT concepts", fontsize=11)
+        ax.legend(fontsize=9); ax.set_ylim(0, max(gt_accs) * 1.12)
+        ax.grid(axis="y", linestyle="--", alpha=0.5)
+
+        # Right: per-concept accuracy histogram
+        ax2 = axes[1]
+        ax2.hist(per_c.numpy(), bins=20, color="#888", edgecolor="white", alpha=0.85)
+        ax2.axvline(c_acc, color="red", linestyle="--", linewidth=1.5,
+                    label=f"Mean = {c_acc:.1f}%")
+        ax2.set_xlabel("Per-concept binary accuracy (%)", fontsize=11)
+        ax2.set_ylabel("Number of concepts", fontsize=11)
+        ax2.set_title("Stage-1 concept prediction accuracy", fontsize=11)
+        ax2.legend(fontsize=9)
+        ax2.grid(axis="y", linestyle="--", alpha=0.5)
+
+        fig.suptitle("Sequential Pipeline Evaluation", fontsize=13, fontweight="bold")
+        fig.tight_layout()
+        plot_path = out_dir / "sequential_eval.png"
+        fig.savefig(plot_path, dpi=150, bbox_inches="tight")
+        print(f"Saved {plot_path}")
+        plt.close(fig)
+
+    except ImportError:
+        print("matplotlib not found — skipping plot")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CLI
+# ─────────────────────────────────────────────────────────────────────────────
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        description="Sequential pipeline evaluation: predicted concepts → C→Y models")
+    p.add_argument("--stage1_ckpt",  required=True,
+                   help="Trained ConceptPredictor state_dict (Stage 1)")
+    p.add_argument("--linear_ckpt",  default="",
+                   help="Trained ConceptClassifier (linear) state_dict")
+    p.add_argument("--anfis_ckpt",   default="",
+                   help="Trained FirstOrderANFISClassifier state_dict")
+    p.add_argument("--num_rules",    type=int, default=1,
+                   help="ANFIS rules per class (must match checkpoint)")
+    p.add_argument("--data_dir",     default="data/class_attr_data_10")
+    p.add_argument("--image_root",   default="data/CUB_200_2011")
+    p.add_argument("--out_dir",      default="outputs/sequential_eval")
+    p.add_argument("--batch_size",   type=int, default=64)
+    p.add_argument("--num_workers",  type=int, default=4)
+    return p.parse_args()
+
+
+if __name__ == "__main__":
+    main(parse_args())
