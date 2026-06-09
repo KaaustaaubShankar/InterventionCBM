@@ -173,21 +173,14 @@ class FirstOrderANFISClassifier(nn.Module):
         sigmas = F.softplus(self.rule_log_sigmas).unsqueeze(0) + 1e-6  # (1, C, R, M)
         x = concepts.unsqueeze(1).unsqueeze(2)            # (B, 1, 1, M)
 
-        # Gaussian membership per concept → arithmetic mean across concepts → softmax
-        # across classes.
-        #
-        # Step 1 (mean over M): collapses the concept dimension to a scalar firing
-        #   strength per (batch, class, rule).  Arithmetic mean avoids the geometric
-        #   mean collapse where a single low-membership concept zeroes the whole gate.
-        #
-        # Step 2 (softmax over C): turns absolute firing strengths into a relative
-        #   competition across classes.  The class whose prototype best matches the
-        #   input gets the highest gate weight; the rest are suppressed.  This is
-        #   especially useful for TTI — correcting a concept group creates a relative
-        #   advantage for the correct class that softmax then sharply amplifies.
-        membership  = torch.exp(-0.5 * ((x - centers) / sigmas).pow(2))  # (B, C, R, M)
-        mean_firing = membership.mean(dim=-1)                             # (B, C, R)
-        rule_weights = torch.softmax(mean_firing, dim=1)                  # (B, C, R) — competitive gate across classes
+        # Gaussian membership per concept, then arithmetic mean across concepts.
+        # Arithmetic mean avoids the geometric mean collapse: with K=112 binary-ish
+        # inputs, the geometric mean (exp of log-mean) drives all firing strengths
+        # to ~0 whenever any irrelevant concept has low membership, destroying the
+        # gate.  Arithmetic mean stays in (0, 1] and aggregates like a soft majority
+        # vote: the gate is strong when most relevant concepts match the prototype.
+        membership = torch.exp(-0.5 * ((x - centers) / sigmas).pow(2))  # (B, C, R, M)
+        rule_weights = membership.mean(dim=-1)                           # (B, C, R) — arithmetic mean, stable gate
 
         # First-order consequent: w · x + b
         w = self.rule_consequent_w.unsqueeze(0)   # (1, C, R, M)
