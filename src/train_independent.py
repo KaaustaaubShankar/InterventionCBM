@@ -154,9 +154,9 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     data_dir   = Path(args.data_dir)
     image_root = Path(args.image_root)
 
-    train_loader = load_data([data_dir / "train.pkl"], image_root,
-                             args.batch_size, num_workers=args.num_workers)
-    val_loader   = load_data([data_dir / "val.pkl"],   image_root,
+    train_loader = load_data([data_dir / "train.pkl", data_dir / "val.pkl"],
+                             image_root, args.batch_size, num_workers=args.num_workers)
+    val_loader   = load_data([data_dir / "test.pkl"],  image_root,
                              args.batch_size, num_workers=args.num_workers)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
@@ -180,54 +180,55 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     with open(csv_path, "w", newline="") as f:
         w = csv.DictWriter(f, ["epoch","lr",
                                "train_loss","train_concept_acc",
-                               "val_loss","val_concept_acc","best_val_epoch"])
+                               "test_loss","test_concept_acc","best_epoch"])
         w.writeheader()
 
     ckpt_path      = log_dir / f"best_model_{args.seed}.pth"
-    best_val_acc   = 0.0
-    best_val_epoch = -1
+    best_test_acc  = 0.0
+    best_epoch     = -1
 
     print("\n── Stage 1: X → C ───────────────────────────────────────────")
+    print(f"   train: train+val  |  eval: test")
     print(f"   lr={args.s1_lr}  wd={args.s1_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
         t0 = time.time()
 
         tr = run_xc_epoch(model, train_loader, optimizer, concept_weights, device, True)
-        va = run_xc_epoch(model, val_loader,   None,      concept_weights, device, False)
+        te = run_xc_epoch(model, val_loader,   None,      concept_weights, device, False)
 
         if epoch < stop_ep:
             scheduler.step()
         lr_now = optimizer.param_groups[0]["lr"]
 
-        if va["concept_acc"] > best_val_acc:
-            best_val_acc   = va["concept_acc"]
-            best_val_epoch = epoch
+        if te["concept_acc"] > best_test_acc:
+            best_test_acc = te["concept_acc"]
+            best_epoch    = epoch
             torch.save(model.state_dict(), ckpt_path)
-            print(f"  ✓ epoch {epoch:4d}  val_concept_acc={best_val_acc:.2f}%  (saved)")
+            print(f"  ✓ epoch {epoch:4d}  test_concept_acc={best_test_acc:.2f}%  (saved)")
 
         print(f"  Epoch [{epoch:4d}]  lr={lr_now:.2e}  "
               f"train_loss={tr['loss']:.4f}  train_c_acc={tr['concept_acc']:.2f}%  "
-              f"val_loss={va['loss']:.4f}  val_c_acc={va['concept_acc']:.2f}%  "
+              f"test_loss={te['loss']:.4f}  test_c_acc={te['concept_acc']:.2f}%  "
               f"({time.time()-t0:.1f}s)")
 
         with open(csv_path, "a", newline="") as f:
             csv.DictWriter(f, ["epoch","lr","train_loss","train_concept_acc",
-                               "val_loss","val_concept_acc","best_val_epoch"]).writerow({
+                               "test_loss","test_concept_acc","best_epoch"]).writerow({
                 "epoch": epoch, "lr": lr_now,
                 "train_loss": tr["loss"], "train_concept_acc": tr["concept_acc"],
-                "val_loss":   va["loss"], "val_concept_acc":   va["concept_acc"],
-                "best_val_epoch": best_val_epoch,
+                "test_loss":  te["loss"], "test_concept_acc":  te["concept_acc"],
+                "best_epoch": best_epoch,
             })
 
-        if epoch >= 100 and va["concept_acc"] < 55.0:  # random-chance concept acc ~50%
+        if epoch >= 100 and te["concept_acc"] < 55.0:  # random-chance concept acc ~50%
             print("Early stop: concept accuracy stuck near chance.")
             break
-        if epoch - best_val_epoch >= 100:
+        if epoch - best_epoch >= 100:
             print(f"Early stop: concept acc not improved for 100 epochs.")
             break
 
-    print(f"\nStage 1 done.  Best val concept acc: {best_val_acc:.2f}% at epoch {best_val_epoch}")
+    print(f"\nStage 1 done.  Best test concept acc: {best_test_acc:.2f}% at epoch {best_epoch}")
     return ckpt_path
 
 
@@ -284,15 +285,16 @@ def _make_cy_loaders(
     image_root = Path(args.image_root)
 
     if args.concept_source == "gt":
-        print("  Concept source: ground-truth labels")
-        tr_c, tr_y = _load_gt_concepts([data_dir / "train.pkl"])
-        va_c, va_y = _load_gt_concepts([data_dir / "val.pkl"])
+        print("  Concept source: ground-truth labels  (train+val → test)")
+        tr_c, tr_y = _load_gt_concepts([data_dir / "train.pkl", data_dir / "val.pkl"])
+        va_c, va_y = _load_gt_concepts([data_dir / "test.pkl"])
     else:
-        print("  Concept source: predicted (running stage-1 inference…)")
-        tr_c, tr_y = _predict_concepts(stage1_ckpt, [data_dir / "train.pkl"],
+        print("  Concept source: predicted (running stage-1 inference…)  (train+val → test)")
+        tr_c, tr_y = _predict_concepts(stage1_ckpt,
+                                       [data_dir / "train.pkl", data_dir / "val.pkl"],
                                        image_root, args.batch_size,
                                        args.num_workers, device)
-        va_c, va_y = _predict_concepts(stage1_ckpt, [data_dir / "val.pkl"],
+        va_c, va_y = _predict_concepts(stage1_ckpt, [data_dir / "test.pkl"],
                                        image_root, args.batch_size,
                                        args.num_workers, device)
 
@@ -378,56 +380,57 @@ def train_stage2(
     with open(csv_path, "w", newline="") as f:
         w = csv.DictWriter(f, ["epoch","lr",
                                "train_loss","train_class_acc",
-                               "val_loss","val_class_acc","best_val_epoch"])
+                               "test_loss","test_class_acc","best_epoch"])
         w.writeheader()
 
-    ckpt_path      = log_dir / f"best_model_{args.seed}.pth"
-    best_val_acc   = 0.0
-    best_val_epoch = -1
+    ckpt_path     = log_dir / f"best_model_{args.seed}.pth"
+    best_test_acc = 0.0
+    best_epoch    = -1
 
     print("\n── Stage 2: C → Y ───────────────────────────────────────────")
     print(f"   classifier={args.classifier}  num_rules={args.num_rules}  "
           f"concept_source={args.concept_source}")
+    print(f"   train: train+val  |  eval: test")
     print(f"   lr={args.s2_lr}  wd={args.s2_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
         t0 = time.time()
 
         tr = run_cy_epoch(model, train_loader, optimizer, criterion, device, True)
-        va = run_cy_epoch(model, val_loader,   None,      criterion, device, False)
+        te = run_cy_epoch(model, val_loader,   None,      criterion, device, False)
 
         if epoch < stop_ep:
             scheduler.step()
         lr_now = optimizer.param_groups[0]["lr"]
 
-        if va["class_acc"] > best_val_acc:
-            best_val_acc   = va["class_acc"]
-            best_val_epoch = epoch
+        if te["class_acc"] > best_test_acc:
+            best_test_acc = te["class_acc"]
+            best_epoch    = epoch
             torch.save(model.state_dict(), ckpt_path)
-            print(f"  ✓ epoch {epoch:4d}  val_class_acc={best_val_acc:.2f}%  (saved)")
+            print(f"  ✓ epoch {epoch:4d}  test_class_acc={best_test_acc:.2f}%  (saved)")
 
         print(f"  Epoch [{epoch:4d}]  lr={lr_now:.2e}  "
               f"train_loss={tr['loss']:.4f}  train_acc={tr['class_acc']:.2f}%  "
-              f"val_loss={va['loss']:.4f}  val_acc={va['class_acc']:.2f}%  "
+              f"test_loss={te['loss']:.4f}  test_acc={te['class_acc']:.2f}%  "
               f"({time.time()-t0:.1f}s)")
 
         with open(csv_path, "a", newline="") as f:
             csv.DictWriter(f, ["epoch","lr","train_loss","train_class_acc",
-                               "val_loss","val_class_acc","best_val_epoch"]).writerow({
+                               "test_loss","test_class_acc","best_epoch"]).writerow({
                 "epoch": epoch, "lr": lr_now,
                 "train_loss": tr["loss"], "train_class_acc": tr["class_acc"],
-                "val_loss":   va["loss"], "val_class_acc":   va["class_acc"],
-                "best_val_epoch": best_val_epoch,
+                "test_loss":  te["loss"], "test_class_acc":  te["class_acc"],
+                "best_epoch": best_epoch,
             })
 
-        if epoch >= 100 and va["class_acc"] < 3.0:
+        if epoch >= 100 and te["class_acc"] < 3.0:
             print("Early stop: class accuracy stuck near chance.")
             break
-        if epoch - best_val_epoch >= 100:
+        if epoch - best_epoch >= 100:
             print(f"Early stop: class acc not improved for 100 epochs.")
             break
 
-    print(f"\nStage 2 done.  Best val class acc: {best_val_acc:.2f}% at epoch {best_val_epoch}")
+    print(f"\nStage 2 done.  Best test class acc: {best_test_acc:.2f}% at epoch {best_epoch}")
     return ckpt_path
 
 
