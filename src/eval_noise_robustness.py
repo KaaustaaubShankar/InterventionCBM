@@ -273,9 +273,3 @@ def parse_args() -> argparse.Namespace:
 
 if __name__ == "__main__":
     main(parse_args())
-
-
-python src/eval_sequential.py \
-    --stage1_ckpt outputs/independent/seed_1/stage1/best_model_1.pth \
-    --linear_ckpt outputs/independent/seed_1/stage2_linear/best_model_1.pth \
-    --anfis_ckpt  outputs/independent/seed_1/stage2_anfis/best_model_1.pth

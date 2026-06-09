@@ -154,10 +154,17 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     data_dir   = Path(args.data_dir)
     image_root = Path(args.image_root)
 
-    train_loader = load_data([data_dir / "train.pkl", data_dir / "val.pkl"],
-                             image_root, args.batch_size, num_workers=args.num_workers)
-    val_loader   = load_data([data_dir / "test.pkl"],  image_root,
-                             args.batch_size, num_workers=args.num_workers)
+    if args.use_trainval:
+        train_pkls = [data_dir / "train.pkl", data_dir / "val.pkl"]
+        eval_pkls  = [data_dir / "test.pkl"]
+        split_desc = "train+val → test"
+    else:
+        train_pkls = [data_dir / "train.pkl"]
+        eval_pkls  = [data_dir / "val.pkl"]
+        split_desc = "train → val"
+
+    train_loader = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers)
+    val_loader   = load_data(eval_pkls,  image_root, args.batch_size, num_workers=args.num_workers)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
     concept_weights = build_concept_weights(imbalance, device)
@@ -188,7 +195,7 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     best_epoch     = -1
 
     print("\n── Stage 1: X → C ───────────────────────────────────────────")
-    print(f"   train: train+val  |  eval: test")
+    print(f"   splits: {split_desc}")
     print(f"   lr={args.s1_lr}  wd={args.s1_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
@@ -284,17 +291,25 @@ def _make_cy_loaders(
     data_dir   = Path(args.data_dir)
     image_root = Path(args.image_root)
 
-    if args.concept_source == "gt":
-        print("  Concept source: ground-truth labels  (train+val → test)")
-        tr_c, tr_y = _load_gt_concepts([data_dir / "train.pkl", data_dir / "val.pkl"])
-        va_c, va_y = _load_gt_concepts([data_dir / "test.pkl"])
+    if args.use_trainval:
+        train_pkls = [data_dir / "train.pkl", data_dir / "val.pkl"]
+        eval_pkls  = [data_dir / "test.pkl"]
+        split_desc = "train+val → test"
     else:
-        print("  Concept source: predicted (running stage-1 inference…)  (train+val → test)")
-        tr_c, tr_y = _predict_concepts(stage1_ckpt,
-                                       [data_dir / "train.pkl", data_dir / "val.pkl"],
+        train_pkls = [data_dir / "train.pkl"]
+        eval_pkls  = [data_dir / "val.pkl"]
+        split_desc = "train → val"
+
+    if args.concept_source == "gt":
+        print(f"  Concept source: ground-truth labels  ({split_desc})")
+        tr_c, tr_y = _load_gt_concepts(train_pkls)
+        va_c, va_y = _load_gt_concepts(eval_pkls)
+    else:
+        print(f"  Concept source: predicted (running stage-1 inference…)  ({split_desc})")
+        tr_c, tr_y = _predict_concepts(stage1_ckpt, train_pkls,
                                        image_root, args.batch_size,
                                        args.num_workers, device)
-        va_c, va_y = _predict_concepts(stage1_ckpt, [data_dir / "test.pkl"],
+        va_c, va_y = _predict_concepts(stage1_ckpt, eval_pkls,
                                        image_root, args.batch_size,
                                        args.num_workers, device)
 
@@ -387,10 +402,11 @@ def train_stage2(
     best_test_acc = 0.0
     best_epoch    = -1
 
+    split_desc = "train+val → test" if args.use_trainval else "train → val"
     print("\n── Stage 2: C → Y ───────────────────────────────────────────")
     print(f"   classifier={args.classifier}  num_rules={args.num_rules}  "
           f"concept_source={args.concept_source}")
-    print(f"   train: train+val  |  eval: test")
+    print(f"   splits: {split_desc}")
     print(f"   lr={args.s2_lr}  wd={args.s2_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
@@ -494,6 +510,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--s2_weight_decay",  type=float, default=0.00005)
 
     # ── shared ────────────────────────────────────────────────────────────
+    p.add_argument("--use_trainval", action="store_true",
+                   help="Train on train+val and evaluate on test (retrain mode). "
+                        "Default: train on train only, evaluate on val (matches paper Table 1).")
     p.add_argument("--epochs",        "-e", type=int, default=1000)
     p.add_argument("--batch_size",    "-b", type=int, default=64)
     p.add_argument("--scheduler_step",      type=int, default=1000)
