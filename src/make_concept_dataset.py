@@ -33,12 +33,16 @@ import time
 from pathlib import Path
 
 import torch
-import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from data import N_CONCEPTS, load_data
+from data import N_CONCEPTS, build_transform, load_data
 from model import ConceptPredictor
+
+# Always use the eval (center-crop) transform for inference, regardless of split.
+# load_data detects "train" in the filename and would otherwise apply random crop +
+# color jitter + flip to the train split, producing stochastic and degraded outputs.
+EVAL_TRANSFORM = build_transform(is_train=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -121,6 +125,7 @@ def main(args: argparse.Namespace) -> None:
             image_root=image_root,
             batch_size=args.batch_size,
             num_workers=args.num_workers,
+            transform=EVAL_TRANSFORM,
         )
 
         tensors = run_inference(model, loader, device)

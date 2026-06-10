@@ -51,8 +51,11 @@ from data import (
 from model import ConceptClassifier, ConceptPredictor, FirstOrderANFISClassifier
 
 # ── constants ─────────────────────────────────────────────────────────────────
-MIN_LR       = 1e-4
+MIN_LR        = 1e-4
 LR_DECAY_SIZE = 0.1
+
+# Inference always uses the eval transform regardless of split name.
+_EVAL_TRANSFORM = build_transform(is_train=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -272,7 +275,8 @@ def _predict_concepts(
     model.load_state_dict(torch.load(model_path, map_location=device))
     model.eval()
 
-    loader = load_data(pkl_paths, image_root, batch_size, num_workers=num_workers)
+    loader = load_data(pkl_paths, image_root, batch_size,
+                       transform=_EVAL_TRANSFORM, num_workers=num_workers)
     all_concepts, all_labels = [], []
     for images, class_labels, _ in loader:
         logits = model(images.to(device))

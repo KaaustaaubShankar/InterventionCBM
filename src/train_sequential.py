@@ -59,8 +59,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from data import (
     N_CLASSES, N_CONCEPTS,
-    find_class_imbalance, load_data,
+    build_transform, find_class_imbalance, load_data,
 )
+
+# Inference always uses the eval transform regardless of split name.
+_EVAL_TRANSFORM = build_transform(is_train=False)
 from model import ConceptClassifier, ConceptPredictor, FirstOrderANFISClassifier
 
 # ── constants (match original repo) ──────────────────────────────────────────
@@ -177,8 +180,11 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
         eval_pkls  = [data_dir / "val.pkl"]
         split_desc = "train → val  (dev mode)"
 
-    train_loader = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers)
-    val_loader   = load_data(eval_pkls,  image_root, args.batch_size, num_workers=args.num_workers)
+    train_loader      = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers)
+    train_eval_loader = load_data(train_pkls, image_root, args.batch_size,
+                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers)
+    val_loader        = load_data(eval_pkls,  image_root, args.batch_size,
+                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
     concept_weights = build_concept_weights(imbalance, device)
@@ -270,7 +276,8 @@ def _predict_concepts(
     model.load_state_dict(torch.load(model_path, map_location=device))
     model.eval()
 
-    loader = load_data(pkl_paths, image_root, batch_size, num_workers=num_workers)
+    loader = load_data(pkl_paths, image_root, batch_size,
+                       transform=_EVAL_TRANSFORM, num_workers=num_workers)
     all_concepts, all_labels = [], []
     for images, class_labels, _ in loader:
         logits = model(images.to(device))
