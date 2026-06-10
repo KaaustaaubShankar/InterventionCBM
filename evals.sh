@@ -64,8 +64,20 @@ python src/eval_tti.py \
     --trials         10
 echo ""
 
-# ── 4. Targeted TTI (prototype-guided vs weight-guided vs random) ─────────────
-echo ">>> [4/4] Targeted intervention eval"
+# ── 4. Confidence calibration (gate strength vs softmax) ──────────────────────
+echo ">>> [4/5] Confidence calibration eval"
+python src/eval_confidence.py \
+    --stage1_ckpt    "${STAGE1_CKPT}" \
+    --linear_ckpt    "${LINEAR_CKPT}" \
+    --anfis_ckpt     "${ANFIS_CKPT}" \
+    --num_rules      "${NUM_RULES}" \
+    --data_dir       "${DATA_DIR}" \
+    --image_root     "${IMAGE_ROOT}" \
+    --out_dir        "outputs/eval/confidence"
+echo ""
+
+# ── 5. Targeted TTI (prototype-guided vs weight-guided vs random) ─────────────
+echo ">>> [5/5] Targeted intervention eval"
 python src/eval_targeted_tti.py \
     --stage1_ckpt    "${STAGE1_CKPT}" \
     --linear_ckpt    "${LINEAR_CKPT}" \
