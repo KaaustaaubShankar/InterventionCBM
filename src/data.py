@@ -144,6 +144,8 @@ def load_data(
     transform: Optional[Callable] = None,
     num_workers: int = 4,
     resampling: bool = False,
+    shuffle: Optional[bool] = None,
+    drop_last: Optional[bool] = None,
 ) -> DataLoader:
     """Build a DataLoader for one or more pkl split files.
 
@@ -157,14 +159,18 @@ def load_data(
         num_workers: DataLoader worker processes.
         resampling:  If True, over-sample to balance classes (not yet
                      implemented; kept for API compatibility).
+        shuffle:     Override shuffle. Defaults to is_train (filename contains
+                     "train"). Set False for deterministic inference/caching.
+        drop_last:   Override drop_last. Defaults to is_train. Set False so no
+                     samples are dropped during inference/caching.
     """
     dataset = CUBDataset(pkl_paths, image_root, transform=transform)
     is_train = dataset.is_train
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=is_train,
-        drop_last=is_train,
+        shuffle=is_train if shuffle is None else shuffle,
+        drop_last=is_train if drop_last is None else drop_last,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),
     )

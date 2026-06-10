@@ -126,6 +126,8 @@ def main(args: argparse.Namespace) -> None:
             batch_size=args.batch_size,
             num_workers=args.num_workers,
             transform=EVAL_TRANSFORM,
+            shuffle=False,      # deterministic order
+            drop_last=False,    # keep every sample (load_data would else drop the train split's last batch)
         )
 
         tensors = run_inference(model, loader, device)

@@ -277,7 +277,8 @@ def _predict_concepts(
     model.eval()
 
     loader = load_data(pkl_paths, image_root, batch_size,
-                       transform=_EVAL_TRANSFORM, num_workers=num_workers)
+                       transform=_EVAL_TRANSFORM, num_workers=num_workers,
+                       shuffle=False, drop_last=False)
     all_concepts, all_labels = [], []
     for images, class_labels, _ in loader:
         logits = model(images.to(device))
