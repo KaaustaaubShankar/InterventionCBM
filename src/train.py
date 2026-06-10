@@ -1,20 +1,30 @@
 """
 train.py — Joint CBM (sigmoid bottleneck) training script.
 
-Follows the protocol described in joint_cbm_sigmoid_training_protocol.md:
+Replicates the exact settings from the original CBM paper's Joint experiment:
+
+  python3 src/experiments.py cub Joint --seed 1 -ckpt 1 \\
+      -e 1000 -optimizer sgd -pretrained -use_aux -use_attr \\
+      -weighted_loss multiple -n_attributes 112 \\
+      -attr_loss_weight 0.01 -normalize_loss \\
+      -b 64 -weight_decay 0.0004 -lr 0.001 -scheduler_step 1000 -end2end
 
   Optimizer : SGD, momentum=0.9, weight_decay=0.0004
   LR        : 0.001, StepLR(step=1000, gamma=0.1), stop at stop_epoch
-  Loss      : CrossEntropy (task) + λ * Σ BCEWithLogitsLoss_k (concepts)
-              normalised by (1 + λ * K) when --normalize_loss
+  Loss      : CrossEntropy (task) + λ·Σ BCEWithLogitsLoss_k (concepts, per-concept
+              imbalance weights), normalised by (1 + λ·K)
               aux branch weighted 0.4 vs 1.0 for main branch
+  Data      : train+val → test  (matches -ckpt 1 in original; default here)
   Epochs    : up to 1000 with two early-stopping guards
   Ckpt      : best_model_{seed}.pth saved on every val-acc improvement
 
-Usage (linear classifier):
-    python src/train.py --classifier linear --seed 1
+Usage (paper defaults — trains on train+val, evaluates on test):
+    python src/train.py --seed 1
 
-Usage (ANFIS classifier):
+Usage (dev mode — trains on train, evaluates on val):
+    python src/train.py --seed 1 --no_trainval
+
+Usage (ANFIS C→Y):
     python src/train.py --classifier anfis --num_rules 1 --seed 1
 """
 from __future__ import annotations
@@ -243,14 +253,27 @@ def train(args: argparse.Namespace) -> None:
     data_dir = Path(args.data_dir)
     image_root = Path(args.image_root)
 
+    # -ckpt 1 in the original paper = train on train+val, evaluate on test.
+    # This is the default here (use_trainval=True) to match paper results.
+    if args.use_trainval:
+        train_pkls = [data_dir / "train.pkl", data_dir / "val.pkl"]
+        eval_pkls  = [data_dir / "test.pkl"]
+        split_desc = "train+val → test  (paper mode)"
+    else:
+        train_pkls = [data_dir / "train.pkl"]
+        eval_pkls  = [data_dir / "val.pkl"]
+        split_desc = "train → val  (dev mode)"
+
+    print(f"  data split : {split_desc}")
+
     train_loader = load_data(
-        pkl_paths=[data_dir / "train.pkl"],
+        pkl_paths=train_pkls,
         image_root=image_root,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
     )
     val_loader = load_data(
-        pkl_paths=[data_dir / "val.pkl"],
+        pkl_paths=eval_pkls,
         image_root=image_root,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
@@ -419,6 +442,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--normalize_loss",   action="store_true", default=True,
                    help="Divide total loss by (1 + λ·K)")
     p.add_argument("--no_normalize_loss", dest="normalize_loss", action="store_false")
+
+    # ── data split ────────────────────────────────────────────────────────
+    # Default True = paper mode: train on train+val, evaluate on test (-ckpt 1).
+    # Pass --no_trainval to train on train only and evaluate on val (dev mode).
+    p.add_argument("--use_trainval",    dest="use_trainval", action="store_true",  default=True)
+    p.add_argument("--no_trainval",     dest="use_trainval", action="store_false",
+                   help="Dev mode: train on train split, evaluate on val split")
 
     # ── misc ──────────────────────────────────────────────────────────────
     p.add_argument("--seed",        type=int, default=1)
