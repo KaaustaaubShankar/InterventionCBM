@@ -122,6 +122,25 @@ class ConceptClassifier(nn.Module):
         return self.classifier(concepts)
 
 
+class MLPClassifier(nn.Module):
+    """Two-layer MLP C → Y head: num_concepts → hidden_dim → num_classes.
+
+    Used as the large linear baseline in Experiment 2 (112 → 512 → 200),
+    roughly capacity-matched to the large ANFIS (k=4 rules).
+    """
+
+    def __init__(self, num_concepts: int, hidden_dim: int, num_classes: int):
+        super().__init__()
+        self.classifier = nn.Sequential(
+            nn.Linear(num_concepts, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, num_classes),
+        )
+
+    def forward(self, concepts: torch.Tensor) -> torch.Tensor:
+        return self.classifier(concepts)
+
+
 class FirstOrderANFISClassifier(nn.Module):
     """First-order Takagi-Sugeno ANFIS classifier.
 

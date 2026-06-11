@@ -64,8 +64,6 @@ Train a small and large variant of both the linear and ANFIS label predictors to
 
 **Metrics**: Accuracy gap (GT concepts acc − pred concepts acc) for each variant. The goal is to show ANFIS improves over its linear counterpart at both scales, and that the large ANFIS gains come from interpretable structure rather than raw capacity.
 
-> **Note**: The large linear (112→512→200 MLP) requires adding an `MLPClassifier` to `src/model.py` and a `--hidden_dim` flag to the training scripts before these commands will work.
-
 ### Commands
 
 Stage 1 is identical across all variants — reuse the checkpoint from Experiment 1.
@@ -101,8 +99,19 @@ for SEED in 2 3; do
   # → outputs/exp2/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth
 done
 
+# ── Large linear (112→512→200 MLP) — seeds 1, 2, 3 ───────────────────────
+for SEED in 1 2 3; do
+  python src/train_sequential.py \
+      --classifier linear --hidden_dim 512 --seed $SEED \
+      --skip_stage1 \
+      --stage1_ckpt outputs/exp1/seed_1_linear/stage1/best_model_1.pth \
+      --log_dir outputs/exp2
+  # → outputs/exp2/seed_${SEED}_linear_h512/stage2_linear_h512/best_model_${SEED}.pth
+done
+
 # ── Evaluate all variants (run once per seed) ─────────────────────────────
 for SEED in 1 2 3; do
+  # Small linear vs small ANFIS (k=1)
   python src/eval_sequential.py \
       --stage1_ckpt outputs/exp1/seed_1_linear/stage1/best_model_1.pth \
       --linear_ckpt outputs/exp2/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth \
@@ -110,9 +119,11 @@ for SEED in 1 2 3; do
       --num_rules 1 \
       --out_dir outputs/exp2/eval_r1_seed_${SEED}
 
+  # Large linear vs large ANFIS (k=4)
   python src/eval_sequential.py \
       --stage1_ckpt outputs/exp1/seed_1_linear/stage1/best_model_1.pth \
-      --linear_ckpt outputs/exp2/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth \
+      --linear_ckpt outputs/exp2/seed_${SEED}_linear_h512/stage2_linear_h512/best_model_${SEED}.pth \
+      --linear_hidden_dim 512 \
       --anfis_ckpt  outputs/exp2/seed_${SEED}_anfis_r4/stage2_anfis_r4/best_model_${SEED}.pth \
       --num_rules 4 \
       --out_dir outputs/exp2/eval_r4_seed_${SEED}

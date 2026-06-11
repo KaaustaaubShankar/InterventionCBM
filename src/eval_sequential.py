@@ -31,7 +31,7 @@ from torch.utils.data import DataLoader, TensorDataset
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
-from model import ConceptClassifier, FirstOrderANFISClassifier, ConceptPredictor
+from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, ConceptPredictor
 from data  import N_CLASSES, N_CONCEPTS, load_data
 
 
@@ -79,8 +79,11 @@ def predict_concepts(
 # Model loading
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_linear(ckpt: Path, device: torch.device) -> ConceptClassifier:
-    m = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+def load_linear(ckpt: Path, device: torch.device, hidden_dim: int = 0):
+    if hidden_dim > 0:
+        m = MLPClassifier(N_CONCEPTS, hidden_dim, N_CLASSES).to(device)
+    else:
+        m = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
@@ -157,7 +160,7 @@ def main(args: argparse.Namespace) -> None:
     # ── Load C→Y models ───────────────────────────────────────────────────────
     cy_models: dict[str, nn.Module] = {}
     if args.linear_ckpt:
-        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device)
+        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim)
     if args.anfis_ckpt:
         cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device)
     if not cy_models:
@@ -273,7 +276,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--stage1_ckpt",  required=True,
                    help="Trained ConceptPredictor state_dict (Stage 1)")
     p.add_argument("--linear_ckpt",  default="",
-                   help="Trained ConceptClassifier (linear) state_dict")
+                   help="Trained ConceptClassifier (linear or MLP) state_dict")
+    p.add_argument("--linear_hidden_dim", type=int, default=0,
+                   help="Hidden dim of linear checkpoint (0 = plain linear, e.g. 512 for large MLP)")
     p.add_argument("--anfis_ckpt",   default="",
                    help="Trained FirstOrderANFISClassifier state_dict")
     p.add_argument("--num_rules",    type=int, default=1,

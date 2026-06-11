@@ -64,7 +64,7 @@ from data import (
 
 # Inference always uses the eval transform regardless of split name.
 _EVAL_TRANSFORM = build_transform(is_train=False)
-from model import ConceptClassifier, ConceptPredictor, FirstOrderANFISClassifier
+from model import ConceptClassifier, MLPClassifier, ConceptPredictor, FirstOrderANFISClassifier
 
 # ── constants (match original repo) ──────────────────────────────────────────
 MIN_LR        = 1e-4
@@ -365,14 +365,20 @@ def train_stage2(
 ) -> Path:
     """Train C → Y on predicted concept vectors.  Returns path to best checkpoint."""
     # Log dir includes classifier type so reruns don't collide.
-    classifier_tag = args.classifier if args.classifier == "linear" else f"anfis_r{args.num_rules}"
+    if args.classifier == "linear":
+        classifier_tag = f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
+    else:
+        classifier_tag = f"anfis_r{args.num_rules}"
     log_dir = Path(args.log_dir) / f"stage2_{classifier_tag}"
     log_dir.mkdir(parents=True, exist_ok=True)
 
     train_loader, val_loader = _make_cy_loaders(args, stage1_ckpt, device)
 
     if args.classifier == "linear":
-        model = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+        if args.hidden_dim > 0:
+            model = MLPClassifier(N_CONCEPTS, args.hidden_dim, N_CLASSES).to(device)
+        else:
+            model = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
     else:
         model = FirstOrderANFISClassifier(
             num_concepts=N_CONCEPTS,
@@ -400,7 +406,7 @@ def train_stage2(
     best_epoch    = -1
 
     print("\n── Stage 2: C → Y (predicted concepts) ─────────────────────")
-    print(f"   classifier={args.classifier}  num_rules={args.num_rules}")
+    print(f"   classifier={args.classifier}  hidden_dim={args.hidden_dim}  num_rules={args.num_rules}")
     print(f"   lr={args.s2_lr}  wd={args.s2_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
@@ -498,6 +504,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--classifier",  default="linear", choices=["linear", "anfis"])
     p.add_argument("--num_rules",   type=int, default=1,
                    help="ANFIS rules per class (ignored for linear)")
+    p.add_argument("--hidden_dim",  type=int, default=0,
+                   help="Hidden layer size for large linear MLP (0 = plain linear, e.g. 512 for large)")
     # Paper Sequential_CtoY: lr=0.001, wd=0.00004
     p.add_argument("--s2_lr",           type=float, default=0.001)
     p.add_argument("--s2_weight_decay", type=float, default=0.00004)
@@ -517,7 +525,10 @@ def parse_args() -> argparse.Namespace:
 
     args = p.parse_args()
     # Embed seed and classifier in log_dir so reruns never collide.
-    classifier_tag = args.classifier if args.classifier == "linear" else f"anfis_r{args.num_rules}"
+    if args.classifier == "linear":
+        classifier_tag = f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
+    else:
+        classifier_tag = f"anfis_r{args.num_rules}"
     args.log_dir = str(Path(args.log_dir) / f"seed_{args.seed}_{classifier_tag}")
     return args
 
