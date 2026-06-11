@@ -5,6 +5,11 @@
       "predicted_concepts_acc": 76.8036,
       "gt_concepts_acc": 99.4822,
       "gap_pp": 22.6786
+    },
+    "ANFIS": {
+      "predicted_concepts_acc": 76.0787,
+      "gt_concepts_acc": 98.067,
+      "gap_pp": 21.9883
     }
   },
   "per_concept_accuracy": [
