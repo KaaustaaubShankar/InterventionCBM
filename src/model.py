@@ -31,10 +31,17 @@ class InceptionV3Encoder(nn.Module):
 
         weights = Inception_V3_Weights.IMAGENET1K_V1 if pretrained else None
 
+        # transform_input MUST be pinned explicitly: torchvision forces it True
+        # whenever weights != None (pretrained), but leaves it False otherwise.
+        # That means a model built with pretrained=True (training) and one built
+        # with pretrained=False (inference: make_concept_dataset / eval / stage-2
+        # _predict_concepts) run *different* forward passes on the same weights.
+        # Pin it True everywhere so train and inference are identical.
         backbone = inception_v3(
             weights=weights,
             aux_logits=True,
             init_weights=not pretrained,
+            transform_input=True,
         )
 
         # Replace both classifier heads with Identity so we get raw features.
