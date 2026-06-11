@@ -136,30 +136,23 @@ done
 
 Using the best ANFIS configuration from Experiment 2, compare linear and ANFIS label predictors in the sequential setting at both scales. No new training — pull results from Experiment 2 checkpoints.
 
-| Scale | Model  | Concept Acc | GT Concepts Acc | Pred Concepts Acc | Gap |
-|-------|--------|-------------|-----------------|-------------------|-----|
-| Small | Linear |             |                 |                   |     |
-| Small | ANFIS  |             |                 |                   |     |
-| Large | Linear |             |                 |                   |     |
-| Large | ANFIS  |             |                 |                   |     |
+Concept accuracy (Stage 1, shared across all rows): **96.93%**
 
-### Commands
+| Scale | Model          | Seed | GT Concepts Acc | Pred Concepts Acc | Gap     |
+|-------|----------------|------|-----------------|-------------------|---------|
+| Small | Linear         | 1    | 99.48%          | 76.80%            | −22.68pp |
+| Small | Linear         | 2    | 99.48%          | 76.63%            | −22.85pp |
+| Small | Linear         | 3    | 98.96%          | 76.73%            | −22.23pp |
+| Small | ANFIS (k=1)    | 1    | 98.07%          | 76.08%            | −21.99pp |
+| Small | ANFIS (k=1)    | 2    | 100.00%         | 76.58%            | −23.42pp |
+| Small | ANFIS (k=1)    | 3    | 98.45%          | 76.48%            | −21.97pp |
+| Large | Linear (h=512) | 1    | 100.00%         | 76.42%            | −23.58pp |
+| Large | Linear (h=512) | 2    | 100.00%         | 76.72%            | −23.28pp |
+| Large | Linear (h=512) | 3    | 100.00%         | 76.68%            | −23.32pp |
+| Large | ANFIS (k=4)    | 1    | 100.00%         | 76.46%            | −23.54pp |
+| Large | ANFIS (k=4)    | 2    | 100.00%         | 76.41%            | −23.59pp |
+| Large | ANFIS (k=4)    | 3    | 100.00%         | 76.61%            | −23.39pp |
 
-No new training. Re-run eval with the best num_rules found in Experiment 2 and aggregate across seeds.
-
-```bash
-# Replace NUM_RULES with the best k from Experiment 2
-NUM_RULES=<best_from_exp2>
-
-for SEED in 1 2 3; do
-  python src/eval_sequential.py \
-      --stage1_ckpt outputs/exp1/seed_1_linear/stage1/best_model_1.pth \
-      --linear_ckpt outputs/exp2/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth \
-      --anfis_ckpt  outputs/exp2/seed_${SEED}_anfis_r${NUM_RULES}/stage2_anfis_r${NUM_RULES}/best_model_${SEED}.pth \
-      --num_rules $NUM_RULES \
-      --out_dir outputs/exp3/eval_seed_${SEED}
-done
-```
 
 ---
 
