@@ -27,8 +27,18 @@ Adaptations vs. the original (each is flagged inline with ``# ADAPTATION``):
      in our models.
   4. Device-agnostic (cuda if available else cpu); no hard-coded .cuda().
   5. Concept groups remapped onto the 112-concept subset.
-  6. Visibility (--use_invisible): mask the 312-long certainty to 112; for
-     intervened concepts marked not-visible (certainty == 1) set the value to 0.
+  6. Visibility (--invisible_policy): mask the 312-long certainty to 112, then
+     handle not-visible concepts (certainty == 1) per policy:
+       abstain  — do NOT intervene on not-visible concepts; keep the model's
+                  prediction.  This matches the PAPER's stated method ("we only
+                  replace a concept value ... if that concept is actually visible
+                  in the image").  RECOMMENDED.
+       zero     — force not-visible intervened concepts to 0.  This reproduces
+                  the original repo's *code* (CUB/tti.py lines ~132-136), which
+                  deviates from the paper text.  (--use_invisible is a deprecated
+                  alias for this.)
+       oracle   — ignore visibility; intervene with the GT value even when not
+                  visible.  Optimistic upper reference.
   7. --class_level uses class-majority concept values from train.pkl; otherwise
      per-image GT.  Both flow through the percentile mapping of #1.
   8. No connect_CY (our models have no C->Y residual branch).
@@ -43,7 +53,7 @@ Usage:
         --stage1_ckpts outputs/exp1/seed_1_anfis_r1/stage1/best_model_1.pth ... \\
         --stage2_ckpts outputs/exp1/seed_1_anfis_r1/stage2_anfis_r1/best_model_1.pth ... \\
         --classifier_kind anfis --num_rules 1 \\
-        --mode random --n_trials 5 --use_invisible --class_level \\
+        --mode random --n_trials 5 --invisible_policy abstain --class_level \\
         --data_dir data/class_attr_data_10 --image_root data/CUB_200_2011 \\
         --attributes_txt data/CUB_200_2011/attributes/attributes.txt \\
         --out_dir outputs/tti_anfis_r1
@@ -228,13 +238,19 @@ def build_intervention_values(
     certainty: np.ndarray,        # [N,112]  masked certainty (1 == not visible)
     ptl_5: np.ndarray,            # [112]
     ptl_95: np.ndarray,           # [112]
-    use_invisible: bool,
+    invisible_policy: str,        # "abstain" | "zero" | "oracle"
     hard_intervention: bool,
 ) -> np.ndarray:
     """Per-image replacement values [N,112] in probability space (Adaptation #1).
 
     These are the values an intervened concept is set to.  They depend only on the
     GT/certainty/percentiles, not on which groups are chosen, so we precompute once.
+
+    ADAPTATION #6 (visibility): only the ``zero`` policy alters these values, by
+    forcing not-visible concepts to 0 (the original repo's code behavior).  The
+    ``abstain`` policy is the paper's method and is handled at MASK time in
+    run_seed (not-visible concepts are simply never intervened, so their predicted
+    value is kept).  ``oracle`` does nothing special here.
     """
     if hard_intervention:
         # ADAPTATION #1: hard mode sets GT -> 1.0 / 0.0 (still in [0,1] for ANFIS).
@@ -244,8 +260,7 @@ def build_intervention_values(
         vals = (1.0 - gt_binary) * ptl_5[None, :] + gt_binary * ptl_95[None, :]
         vals = np.clip(vals, 0.0, 1.0).astype(np.float32)
 
-    if use_invisible:
-        # ADAPTATION #6: after the replacement step, force not-visible concepts to 0.
+    if invisible_policy == "zero":
         vals[certainty == 1] = 0.0
     return vals
 
@@ -315,7 +330,13 @@ def run_seed(stage1_ckpt: Path, stage2_ckpt: Path, args,
 
     interv_vals = build_intervention_values(
         gt_binary, certainty, ptl_5, ptl_95,
-        args.use_invisible, args.hard_intervention)                 # [N,112]
+        args.invisible_policy, args.hard_intervention)              # [N,112]
+
+    # ADAPTATION #6 (abstain): the paper only replaces VISIBLE concepts, leaving
+    # not-visible ones at the model's prediction.  Implement by excluding them
+    # from the intervention mask below.
+    abstain_concepts = (certainty == 1) if args.invisible_policy == "abstain" \
+        else np.zeros_like(certainty, dtype=bool)                   # [N,112]
 
     # Reference endpoints for verification.
     acc_pred = top1_acc(model2, pred, labels_t, device)             # n_replace=0
@@ -328,6 +349,7 @@ def run_seed(stage1_ckpt: Path, stage2_ckpt: Path, args,
         n_trials = args.n_trials if args.mode == "random" else 1
         for _ in range(n_trials):
             cmask = sample_group_mask(n_samples, n_replace, G, rng)
+            cmask = cmask & ~abstain_concepts  # paper: never intervene on not-visible
             interv = np.where(cmask, interv_vals, pred_np).astype(np.float32)
             acc = top1_acc(model2, torch.from_numpy(interv), labels_t, device)
             trial_accs.append(acc)
@@ -347,6 +369,14 @@ def main(args: argparse.Namespace) -> None:
     # ADAPTATION #4: device-agnostic.
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}\n")
+
+    # ADAPTATION #6: resolve the visibility policy.  --invisible_policy wins; if
+    # it is unset, fall back to the deprecated --use_invisible (=> "zero") or, if
+    # neither is given, "oracle" (the historical no-flag behavior: intervene on
+    # every selected concept regardless of visibility).
+    if args.invisible_policy is None:
+        args.invisible_policy = "zero" if args.use_invisible else "oracle"
+    print(f"Visibility policy: {args.invisible_policy}\n")
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -397,6 +427,7 @@ def main(args: argparse.Namespace) -> None:
             "mode": args.mode,
             "n_trials": args.n_trials,
             "n_groups": args.n_groups,
+            "invisible_policy": args.invisible_policy,
             "use_invisible": args.use_invisible,
             "class_level": args.class_level,
             "hard_intervention": args.hard_intervention,
@@ -445,8 +476,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--n_groups", type=int, default=28)
     p.add_argument("--class_level", action="store_true",
                    help="Use class-majority GT (else per-image GT)")  # ADAPTATION #7
+    p.add_argument("--invisible_policy",
+                   choices=["abstain", "zero", "oracle"], default=None,
+                   help="How to treat not-visible concepts (certainty==1). "
+                        "abstain = paper method, only intervene on visible "
+                        "concepts (RECOMMENDED); zero = force not-visible "
+                        "intervened concepts to 0 (original repo code behavior); "
+                        "oracle = ignore visibility. Default: zero if "
+                        "--use_invisible is set, else oracle.")  # ADAPTATION #6
     p.add_argument("--use_invisible", action="store_true",
-                   help="Force not-visible intervened concepts to 0")  # ADAPTATION #6
+                   help="DEPRECATED alias for --invisible_policy zero")  # ADAPTATION #6
     p.add_argument("--hard_intervention", action="store_true",
                    help="Set intervened concepts to hard 1.0/0.0 instead of "
                         "percentile values")  # ADAPTATION #1
