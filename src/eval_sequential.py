@@ -136,13 +136,17 @@ def top1_acc(
 
 
 def concept_accuracy(pred: torch.Tensor, gt: torch.Tensor) -> float:
-    """Binary accuracy of predicted vs GT concepts (threshold at 0.5)."""
-    return ((pred >= 0.5).float() == gt).float().mean().item() * 100.0
+    """Binary accuracy of predicted vs GT concepts (both thresholded at 0.5).
+
+    GT is binarized so a soft GT source (instance_soft) still yields a valid
+    binary accuracy (soft >= 0.5 recovers the hard presence label).
+    """
+    return ((pred >= 0.5).float() == (gt >= 0.5).float()).float().mean().item() * 100.0
 
 
 def per_concept_accuracy(pred: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
     """Per-concept binary accuracy; returns tensor of shape [112]."""
-    return ((pred >= 0.5).float() == gt).float().mean(dim=0) * 100.0
+    return ((pred >= 0.5).float() == (gt >= 0.5).float()).float().mean(dim=0) * 100.0
 
 
 # ─────────────────────────────────────────────────────────────────────────────
