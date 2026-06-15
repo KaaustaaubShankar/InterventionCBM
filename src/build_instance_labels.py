@@ -27,7 +27,7 @@ The 112 columns
 ---------------
 The pkl stores a length-112 `attribute_label` per image but not which 112 of the
 312 attributes those are.  We use the canonical CBM attribute selection
-(CANONICAL_MASK_1IDX below, 1-indexed into the 312 attributes), the same fixed
+(CANONICAL_MASK_0IDX below, 0-indexed column positions into the 312 attributes), the same fixed
 list the original Concept Bottleneck Models preprocessing used.  We do NOT
 re-derive it by majority voting: CBM broke majority-vote ties randomly, so the
 class-level values are not reproducible from the raw annotation files.  Instead
@@ -36,11 +36,11 @@ the best per-class agreement match for its `attribute_label` column — and abor
 if the alignment is poor.
 
 Outputs (default --out_dir data/instance_concepts):
-    selected_attr_ids.json   — recovered 112 attribute ids (1-indexed) + names
+    selected_attr_ids.json   — the 112 canonical columns (0-indexed) + names
     instance_labels.pt       — dict:
         {"hard": {image_id:int -> [112] float},
          "soft": {image_id:int -> [112] float},
-         "selected_attr_ids": [112 ints, 1-indexed]}
+         "selected_attr_ids": [112 ints, 0-indexed column positions]}
 
 Usage:
     python src/build_instance_labels.py
@@ -276,10 +276,10 @@ def main(args: argparse.Namespace) -> None:
 
     print("Verifying canonical 112 attribute columns against stored labels…")
     sel_cols0 = np.asarray(CANONICAL_MASK_0IDX)          # 0-indexed columns
-    selected = (sel_cols0 + 1).tolist()                  # 1-indexed attribute ids
+    selected = sel_cols0.tolist()                        # 0-indexed column positions
     verify_selected_attr_ids(sel_cols0, maj, class_targets)
-    print(f"  using {len(selected)} canonical attribute ids (attribute_id = col + 1)")
-    print(f"  first 8 attr_ids: {selected[:8]}  …  last 4: {selected[-4:]}")
+    print(f"  using {len(selected)} canonical 0-indexed columns")
+    print(f"  first 8 cols: {selected[:8]}  …  last 4: {selected[-4:]}")
 
     print("Building instance-level HARD and SOFT label tables…")
     hard_d, soft_d = build_instance_tables(is_present, certainty, img_ids, sel_cols0)
@@ -295,13 +295,15 @@ def main(args: argparse.Namespace) -> None:
     print(f"  mean HARD positive rate : {hard_pos:.4f}")
     print(f"  mean SOFT value         : {soft_mean:.4f}")
 
-    names = attribute_names(image_root)
+    names = attribute_names(image_root)  # attributes.txt is 1-indexed
     ids_path = out_dir / "selected_attr_ids.json"
     with open(ids_path, "w") as f:
         json.dump(
             {
                 "selected_attr_ids": selected,
-                "names": [names[a] for a in selected],
+                "indexing": ("0-based column positions into the 312 CUB "
+                             "attributes; attribute_id in attributes.txt = value + 1"),
+                "names": [names[c0 + 1] for c0 in selected],
                 "soft_by_certainty": SOFT_BY_CERTAINTY,
             },
             f,
