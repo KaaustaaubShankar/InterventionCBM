@@ -39,13 +39,31 @@ from data  import N_CLASSES, N_CONCEPTS, load_data
 # Data helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_gt(pkl_paths: list[Path]) -> tuple[torch.Tensor, torch.Tensor]:
+def load_gt(
+    pkl_paths: list[Path],
+    concept_label_source: str = "class",
+    instance_labels_path: str | Path = "data/instance_concepts/instance_labels.pt",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Load GT concepts + class labels in pkl order.
+
+    concept_label_source selects class-level (default) or per-image instance
+    labels. For Exp 5, concept accuracy is scored against "instance_hard".
+    """
+    inst = None
+    if concept_label_source != "class":
+        regime = concept_label_source.replace("instance_", "")
+        blob = torch.load(instance_labels_path)
+        inst = {int(k): v for k, v in blob[regime].items()}
+
     concepts, labels = [], []
     for p in pkl_paths:
         with open(p, "rb") as f:
             data = pickle.load(f)
         for rec in data:
-            concepts.append(rec["attribute_label"])
+            if inst is not None:
+                concepts.append(inst[int(rec["id"])])
+            else:
+                concepts.append(rec["attribute_label"])
             labels.append(rec["class_label"])
     return (
         torch.tensor(concepts, dtype=torch.float32),
@@ -142,8 +160,8 @@ def main(args: argparse.Namespace) -> None:
     data_dir = Path(args.data_dir)
 
     # ── GT concepts + labels ──────────────────────────────────────────────────
-    print("Loading ground-truth test concepts…")
-    gt_concepts, gt_labels = load_gt([data_dir / "test.pkl"])
+    print(f"Loading ground-truth test concepts (source={args.concept_label_source})…")
+    gt_concepts, gt_labels = load_gt([data_dir / "test.pkl"], args.concept_label_source)
     N = gt_concepts.shape[0]
     print(f"  {N} test samples\n")
 
@@ -285,6 +303,10 @@ def parse_args() -> argparse.Namespace:
                    help="ANFIS rules per class (must match checkpoint)")
     p.add_argument("--data_dir",     default="data/class_attr_data_10")
     p.add_argument("--image_root",   default="data/CUB_200_2011")
+    p.add_argument("--concept_label_source", default="class",
+                   choices=["class", "instance_hard", "instance_soft"],
+                   help="GT concept labels for concept-accuracy scoring "
+                        "(Exp 5: use instance_hard).")
     p.add_argument("--out_dir",      default="outputs/sequential_eval")
     p.add_argument("--batch_size",   type=int, default=64)
     p.add_argument("--num_workers",  type=int, default=4)

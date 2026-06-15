@@ -128,6 +128,7 @@ def main(args: argparse.Namespace) -> None:
             transform=EVAL_TRANSFORM,
             shuffle=False,      # deterministic order
             drop_last=False,    # keep every sample (load_data would else drop the train split's last batch)
+            concept_label_source=args.concept_label_source,
         )
 
         tensors = run_inference(model, loader, device)
@@ -181,6 +182,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--splits",      nargs="+", default=["train", "val", "test"],
                    choices=["train", "val", "test"],
                    help="Which splits to process (default: all three)")
+    p.add_argument("--concept_label_source", default="class",
+                   choices=["class", "instance_hard", "instance_soft"],
+                   help="Which GT concept labels to cache (Exp 5 evaluates "
+                        "against instance_hard regardless of training regime).")
     p.add_argument("--batch_size",  type=int, default=64)
     p.add_argument("--num_workers", type=int, default=4)
 
