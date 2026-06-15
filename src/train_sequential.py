@@ -157,7 +157,10 @@ def run_xc_epoch(
 
             B = images.size(0)
             loss_m.update(loss.item(), B)
-            acc_m.update(binary_accuracy(torch.sigmoid(main_logits), attr_labels), B)
+            # Binarize targets for the accuracy metric so soft labels (in (0,1))
+            # are scored against their hard interpretation (target >= 0.5).
+            acc_m.update(
+                binary_accuracy(torch.sigmoid(main_logits), (attr_labels >= 0.5).float()), B)
 
     return {"loss": loss_m.avg, "concept_acc": acc_m.avg}
 
@@ -180,11 +183,15 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
         eval_pkls  = [data_dir / "val.pkl"]
         split_desc = "train → val  (dev mode)"
 
-    train_loader      = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers)
+    cls_src = args.concept_label_source
+    train_loader      = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers,
+                                  concept_label_source=cls_src)
     train_eval_loader = load_data(train_pkls, image_root, args.batch_size,
-                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers)
+                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
+                                  concept_label_source=cls_src)
     val_loader        = load_data(eval_pkls,  image_root, args.batch_size,
-                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers)
+                                  transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
+                                  concept_label_source=cls_src)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
     concept_weights = build_concept_weights(imbalance, device)
@@ -215,6 +222,7 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
 
     print("\n── Stage 1: X → C ───────────────────────────────────────────")
     print(f"   splits : {split_desc}")
+    print(f"   concept labels : {args.concept_label_source}")
     print(f"   lr={args.s1_lr}  wd={args.s1_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
@@ -498,6 +506,11 @@ def parse_args() -> argparse.Namespace:
     # Paper Concept_XtoC: lr=0.01, wd=0.00004
     p.add_argument("--s1_lr",           type=float, default=0.01)
     p.add_argument("--s1_weight_decay", type=float, default=0.00004)
+    # Exp 5: train the concept predictor on instance-level concept targets.
+    p.add_argument("--concept_label_source", default="class",
+                   choices=["class", "instance_hard", "instance_soft"],
+                   help="Stage-1 concept targets: class-level (default) or "
+                        "per-image instance labels (Exp 5).")
 
     # ── stage 2 ───────────────────────────────────────────────────────────
     # Concept source is always "predicted" for sequential — not a user option.

@@ -255,9 +255,107 @@ python src/eval_targeted_tti.py \
 
 ---
 
+## Experiment 5: Instance-Level Concepts with Visibility (Soft vs Hard)
+
+Experiments 1–4 train the concept predictor on **class-level** concept labels:
+each attribute is the majority vote over all images of a species, so every bird
+of a class shares one identical 112-d concept vector. This experiment instead
+trains Stage 1 on **instance-level** concepts derived from the per-image CUB
+annotations (`image_attribute_labels_clean.txt`), which record, for every
+(image, attribute), an `is_present` flag and a `certainty_id`
+(1 = not visible, 2 = guessing, 3 = probably, 4 = definitely). The same canonical
+112 attributes as Exp 1–4 are used — only the label *values* change.
+
+**Question**: does training on per-image concept supervision, and softening
+targets by annotator certainty, change concept accuracy and the downstream
+label-accuracy gap relative to the class-level baseline?
+
+### Label Regimes
+
+All regimes use the identical canonical 112-attribute columns (recovered/verified
+by `src/build_instance_labels.py`).
+
+- **Hard** — binary per-image label: concept = 1 iff present **and** visible
+  (`is_present==1 and certainty>=2`); not-visible (certainty 1) → 0.
+- **Soft** — certainty-graded confidence target in [0, 1]:
+  definitely → 0.95, probably → 0.85, guessing → 0.65; not-visible / absent → 0.
+  Thresholding Soft at 0.5 recovers Hard exactly. BCE-with-logits trains directly
+  on these soft targets (no loss change).
+- **Class-level (baseline)** — the original Exp 1/3 Stage-1 model.
+
+**Visibility**: not-visible attributes are treated as absent (→ 0), matching how
+the class-level labels were constructed.
+
+### Setup
+
+- **Stage 1**: retrain InceptionV3 end-to-end on Hard and on Soft instance targets
+  (seed 1). All other hyperparameters identical to Experiment 1.
+- **Stage 2**: train both a **linear** and an **ANFIS (k=4)** label predictor
+  (sequential, on each Stage-1 model's predicted concepts), seed 1.
+- **Evaluation**: concept accuracy is always scored against the **instance_hard**
+  ground truth (the binary per-image truth) for every regime, so the three
+  Stage-1 models are compared on identical targets. Label accuracy is reported on
+  GT concepts and on predicted concepts, with the GT − pred gap.
+
+### Metrics
+
+- Concept accuracy (vs instance_hard GT) for Hard / Soft / class-level Stage-1.
+- Label accuracy with GT concepts, with predicted concepts, and the gap — for the
+  linear and ANFIS heads under each regime.
+- Comparison table: does instance-level (and soft) supervision narrow the gap?
+
+### Commands
+
+```bash
+# ── One-time: build instance-level labels on the canonical 112 columns ───────
+python src/build_instance_labels.py
+#   → data/instance_concepts/instance_labels.pt        (hard + soft, per image)
+#   → data/instance_concepts/selected_attr_ids.json    (112 attribute ids + names)
+
+# ── Full pipeline (Stage-1 retrain ×2, Stage-2 linear+ANFIS, cache, eval) ────
+./exp5.sh
+#   REGIMES="hard" ./exp5.sh   # to run a single regime
+```
+
+`exp5.sh` runs, for each regime ∈ {hard, soft}:
+
+```bash
+REGIME=hard            # or soft
+SRC=instance_${REGIME}
+LOG=outputs/exp5/${REGIME}
+STAGE1=${LOG}/seed_1_linear/stage1/best_model_1.pth
+
+# Stage 1 (X→C on instance labels) + Stage 2 linear (C→Y)
+python src/train_sequential.py \
+    --concept_label_source $SRC --classifier linear --seed 1 --log_dir $LOG
+
+# Stage 2 ANFIS (k=4), reusing the Stage-1 just trained
+python src/train_sequential.py \
+    --classifier anfis --num_rules 4 --seed 1 \
+    --skip_stage1 --stage1_ckpt $STAGE1 --log_dir $LOG
+
+# Cache predicted concepts (GT = instance_hard)
+python src/make_concept_dataset.py \
+    --stage1_ckpt $STAGE1 --concept_label_source instance_hard \
+    --out_dir ${LOG}/concept_dataset
+
+# Evaluate concept acc / GT acc / pred acc / gap (scored vs instance_hard)
+python src/eval_sequential.py \
+    --stage1_ckpt $STAGE1 \
+    --linear_ckpt ${LOG}/seed_1_linear/stage2_linear/best_model_1.pth \
+    --anfis_ckpt  ${LOG}/seed_1_anfis_r4/stage2_anfis_r4/best_model_1.pth \
+    --num_rules 4 --concept_label_source instance_hard \
+    --out_dir ${LOG}/eval
+```
+
+The class-level baseline (Exp 1/3 checkpoints) is re-evaluated against the same
+`instance_hard` GT for an apples-to-apples concept-accuracy comparison.
+
+---
+
 ## Later On
 
-### Experiment 5: Membership Function Analysis
+### Experiment 7: Membership Function Analysis
 
 Per-concept difficulty vs. learned MF variance (σ). Hypothesis: harder-to-predict concepts develop wider MFs, meaning ANFIS implicitly encodes concept uncertainty in its structure. Correlate per-concept prediction accuracy with mean learned σ across rules and classes. Visualize MF shapes for the 5 hardest and 5 easiest concepts.
 
