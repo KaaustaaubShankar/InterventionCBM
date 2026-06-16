@@ -21,6 +21,7 @@ HIDDEN=512
 REGIMES="${REGIMES:-hard soft}"
 
 for REGIME in $REGIMES; do
+  SRC="instance_${REGIME}"
   LOG="outputs/exp5/${REGIME}"
   STAGE1="${LOG}/seed_${SEED}_linear/stage1/best_model_${SEED}.pth"
   ANFIS="${LOG}/seed_${SEED}_anfis_r${NUM_RULES}/stage2_anfis_r${NUM_RULES}/best_model_${SEED}.pth"
@@ -45,13 +46,14 @@ for REGIME in $REGIMES; do
       --log_dir "$LOG"
 
   # ── Re-eval: large linear vs the EXISTING (un-retrained) ANFIS ────────────
+  # GT concepts use the SAME source the Stage-1 was trained on (instance_${REGIME}).
   python src/eval_sequential.py \
       --stage1_ckpt "$STAGE1" \
       --linear_ckpt "${LOG}/seed_${SEED}_linear_h${HIDDEN}/stage2_linear_h${HIDDEN}/best_model_${SEED}.pth" \
       --linear_hidden_dim "$HIDDEN" \
       --anfis_ckpt  "$ANFIS" \
       --num_rules   "$NUM_RULES" \
-      --concept_label_source instance_hard \
+      --concept_label_source "$SRC" \
       --out_dir "${LOG}/eval_h${HIDDEN}"
 done
 

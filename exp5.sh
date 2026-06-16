@@ -43,19 +43,21 @@ for REGIME in $REGIMES; do
       --skip_stage1 --stage1_ckpt "$STAGE1" \
       --log_dir "$LOG"
 
-  # ── Cache predicted concepts (GT = instance_hard, the binary truth) ──────
+  # ── Cache predicted concepts (GT matches the training regime's source) ───
   python src/make_concept_dataset.py \
       --stage1_ckpt "$STAGE1" \
-      --concept_label_source instance_hard \
+      --concept_label_source "$SRC" \
       --out_dir "${LOG}/concept_dataset"
 
   # ── Evaluate: concept acc, GT acc, pred acc, gap (linear + ANFIS) ────────
+  # GT concepts use the SAME source the Stage-1 was trained on, so the soft
+  # head is scored against in-distribution (soft) GT, not binary hard GT.
   python src/eval_sequential.py \
       --stage1_ckpt "$STAGE1" \
       --linear_ckpt "${LOG}/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth" \
       --anfis_ckpt  "${LOG}/seed_${SEED}_anfis_r${NUM_RULES}/stage2_anfis_r${NUM_RULES}/best_model_${SEED}.pth" \
       --num_rules   "$NUM_RULES" \
-      --concept_label_source instance_hard \
+      --concept_label_source "$SRC" \
       --out_dir "${LOG}/eval"
 done
 
