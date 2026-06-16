@@ -1,0 +1,17 @@
+{
+  "checkpoint": "outputs/exp5/soft/seed_1_linear/stage1/best_model_1.pth",
+  "splits": {
+    "train": {
+      "n_samples": 4796,
+      "concept_acc": 87.2377
+    },
+    "val": {
+      "n_samples": 1198,
+      "concept_acc": 87.0946
+    },
+    "test": {
+      "n_samples": 5794,
+      "concept_acc": 82.2876
+    }
+  }
+}
