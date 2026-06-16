@@ -31,7 +31,7 @@ from torch.utils.data import DataLoader, TensorDataset
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
-from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, ConceptPredictor
+from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier, ConceptPredictor
 from data  import N_CLASSES, N_CONCEPTS, load_data
 
 
@@ -112,6 +112,12 @@ def load_anfis(ckpt: Path, num_rules: int, device: torch.device) -> FirstOrderAN
     return m
 
 
+def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device) -> DCNFISClassifier:
+    m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+    m.load_state_dict(torch.load(ckpt, map_location=device))
+    return m
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Evaluation
 # ─────────────────────────────────────────────────────────────────────────────
@@ -185,8 +191,11 @@ def main(args: argparse.Namespace) -> None:
         cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim)
     if args.anfis_ckpt:
         cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device)
+    if args.dcnfis_ckpt:
+        dcnfis_rules = args.dcnfis_num_rules if args.dcnfis_num_rules > 0 else args.num_rules
+        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device)
     if not cy_models:
-        raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt")
+        raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt / --dcnfis_ckpt")
 
     # ── Evaluate ──────────────────────────────────────────────────────────────
     print("=" * 60)
@@ -205,12 +214,13 @@ def main(args: argparse.Namespace) -> None:
 
     print("=" * 60)
 
-    # Gap between models on predicted concepts
-    if "Linear" in results and "ANFIS" in results:
-        delta = results["ANFIS"]["predicted"] - results["Linear"]["predicted"]
-        print(f"\nANFIS vs Linear on predicted concepts: {delta:+.2f}pp")
-        delta_gt = results["ANFIS"]["gt"] - results["Linear"]["gt"]
-        print(f"ANFIS vs Linear on GT concepts:         {delta_gt:+.2f}pp")
+    # Gap between each fuzzy model and the Linear baseline on predicted concepts
+    for fuzzy in ("ANFIS", "DCNFIS"):
+        if "Linear" in results and fuzzy in results:
+            delta = results[fuzzy]["predicted"] - results["Linear"]["predicted"]
+            print(f"\n{fuzzy} vs Linear on predicted concepts: {delta:+.2f}pp")
+            delta_gt = results[fuzzy]["gt"] - results["Linear"]["gt"]
+            print(f"{fuzzy} vs Linear on GT concepts:         {delta_gt:+.2f}pp")
 
     # ── Per-concept accuracy breakdown ────────────────────────────────────────
     per_c = per_concept_accuracy(pred_concepts, gt_concepts)
@@ -305,6 +315,11 @@ def parse_args() -> argparse.Namespace:
                    help="Trained FirstOrderANFISClassifier state_dict")
     p.add_argument("--num_rules",    type=int, default=1,
                    help="ANFIS rules per class (must match checkpoint)")
+    p.add_argument("--dcnfis_ckpt",  default="",
+                   help="Trained DCNFISClassifier state_dict")
+    p.add_argument("--dcnfis_num_rules", type=int, default=-1,
+                   help="DCNFIS rules per class (must match checkpoint; "
+                        "default -1 = reuse --num_rules)")
     p.add_argument("--data_dir",     default="data/class_attr_data_10")
     p.add_argument("--image_root",   default="data/CUB_200_2011")
     p.add_argument("--concept_label_source", default="class",

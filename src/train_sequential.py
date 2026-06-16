@@ -64,7 +64,7 @@ from data import (
 
 # Inference always uses the eval transform regardless of split name.
 _EVAL_TRANSFORM = build_transform(is_train=False)
-from model import ConceptClassifier, MLPClassifier, ConceptPredictor, FirstOrderANFISClassifier
+from model import ConceptClassifier, MLPClassifier, ConceptPredictor, FirstOrderANFISClassifier, DCNFISClassifier
 
 # ── constants (match original repo) ──────────────────────────────────────────
 MIN_LR        = 1e-4
@@ -366,6 +366,15 @@ def run_cy_epoch(
     return {"loss": loss_m.avg, "class_acc": acc_m.avg}
 
 
+def _classifier_tag(args: argparse.Namespace) -> str:
+    """Filesystem tag for the Stage-2 classifier (keeps reruns from colliding)."""
+    if args.classifier == "linear":
+        return f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
+    if args.classifier == "dcnfis":
+        return f"dcnfis_r{args.num_rules}"
+    return f"anfis_r{args.num_rules}"
+
+
 def train_stage2(
     args: argparse.Namespace,
     stage1_ckpt: Path,
@@ -373,10 +382,7 @@ def train_stage2(
 ) -> Path:
     """Train C → Y on predicted concept vectors.  Returns path to best checkpoint."""
     # Log dir includes classifier type so reruns don't collide.
-    if args.classifier == "linear":
-        classifier_tag = f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
-    else:
-        classifier_tag = f"anfis_r{args.num_rules}"
+    classifier_tag = _classifier_tag(args)
     log_dir = Path(args.log_dir) / f"stage2_{classifier_tag}"
     log_dir.mkdir(parents=True, exist_ok=True)
 
@@ -387,6 +393,12 @@ def train_stage2(
             model = MLPClassifier(N_CONCEPTS, args.hidden_dim, N_CLASSES).to(device)
         else:
             model = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+    elif args.classifier == "dcnfis":
+        model = DCNFISClassifier(
+            num_concepts=N_CONCEPTS,
+            num_classes=N_CLASSES,
+            num_rules=args.num_rules,
+        ).to(device)
     else:
         model = FirstOrderANFISClassifier(
             num_concepts=N_CONCEPTS,
@@ -514,9 +526,9 @@ def parse_args() -> argparse.Namespace:
 
     # ── stage 2 ───────────────────────────────────────────────────────────
     # Concept source is always "predicted" for sequential — not a user option.
-    p.add_argument("--classifier",  default="linear", choices=["linear", "anfis"])
+    p.add_argument("--classifier",  default="linear", choices=["linear", "anfis", "dcnfis"])
     p.add_argument("--num_rules",   type=int, default=1,
-                   help="ANFIS rules per class (ignored for linear)")
+                   help="ANFIS/DCNFIS rules per class (ignored for linear)")
     p.add_argument("--hidden_dim",  type=int, default=0,
                    help="Hidden layer size for large linear MLP (0 = plain linear, e.g. 512 for large)")
     # Paper Sequential_CtoY: lr=0.001, wd=0.00004
@@ -538,11 +550,7 @@ def parse_args() -> argparse.Namespace:
 
     args = p.parse_args()
     # Embed seed and classifier in log_dir so reruns never collide.
-    if args.classifier == "linear":
-        classifier_tag = f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
-    else:
-        classifier_tag = f"anfis_r{args.num_rules}"
-    args.log_dir = str(Path(args.log_dir) / f"seed_{args.seed}_{classifier_tag}")
+    args.log_dir = str(Path(args.log_dir) / f"seed_{args.seed}_{_classifier_tag(args)}")
     return args
 
 

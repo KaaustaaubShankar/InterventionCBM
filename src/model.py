@@ -217,6 +217,105 @@ class FirstOrderANFISClassifier(nn.Module):
         return (rule_weights * rule_outputs).sum(dim=-1)  # (B, C)
 
 
+class DCNFISClassifier(nn.Module):
+    """DCNFIS-style fuzzy C → Y head (log-space, additive firing).
+
+    Motivation (Exp 5): the multiplicative FirstOrderANFISClassifier gates the
+    consequent by an arithmetic mean of 112 Gaussian memberships.  Averaging
+    over M=112 shrinks the gate's sample-to-sample variance by ~M², so the gate
+    becomes effectively constant (measured: std≈0.02, freezing it costs 0.2pp)
+    and the antecedent params receive no gradient — ANFIS degenerates into an
+    averaged bank of linear consequents and never beats a plain MLP.
+
+    DCNFIS fixes both failure modes by working entirely in log space:
+
+      Layer 1  log-membership   M_jr = -0.5 * beta_jr * (x_j - mu_jr)^2
+      Layer 2  firing strength  omega_r = sum_j M_jr          (SUM, not mean)
+      Layer 3  rule logit       zeta_r  = s * omega_r + (w_r . x + b_r)
+      Layer 4  class logit      z_c     = logsumexp_r zeta_{c,r}
+
+    Two consequences vs. the multiplicative version:
+      * The SUM over concepts accumulates variance instead of averaging it
+        away, so the firing strength is genuinely input-dependent again.
+      * Firing is ADDED to the consequent (an input-dependent log-prior over
+        rules) rather than multiplying it, then softmax'd via the loss.  Nothing
+        collapses to zero and nothing explodes, so mu/beta get real gradient and
+        actually train.  The -0.5*beta*(x-mu)^2 term also makes this an
+        RBF + linear hybrid: the squared-distance-to-prototype aggregation
+        degrades gracefully under concept *flips* (a few wrong concepts add
+        bounded distance) rather than swinging a linear logit arbitrarily.
+
+    A learnable scalar firing scale `s = softplus(raw_gate_scale)` balances the
+    omega term (a sum of M terms) against the O(1) consequent so softmax does
+    not saturate; the model can tune it during training.
+
+    Input: concept activations in [0, 1] (post-sigmoid). Output: class logits
+    (B, num_classes); apply softmax / CrossEntropyLoss downstream.
+    """
+
+    def __init__(
+        self,
+        num_concepts: int,
+        num_classes: int,
+        num_rules: int = 1,
+    ):
+        super().__init__()
+
+        if num_rules < 1:
+            raise ValueError("num_rules must be at least 1")
+
+        self.num_concepts = num_concepts
+        self.num_classes = num_classes
+        self.num_rules = num_rules
+
+        # Antecedents: Gaussian centres and raw widths (beta = softplus(raw)).
+        self.rule_centers = nn.Parameter(torch.empty(num_classes, num_rules, num_concepts))
+        self.rule_raw_beta = nn.Parameter(torch.empty(num_classes, num_rules, num_concepts))
+
+        # First-order consequents: linear weights + bias per rule.
+        self.rule_consequent_w = nn.Parameter(torch.empty(num_classes, num_rules, num_concepts))
+        self.rule_consequent_b = nn.Parameter(torch.empty(num_classes, num_rules))
+
+        # Global firing scale (positive via softplus); init so s ≈ 1.
+        self.raw_gate_scale = nn.Parameter(torch.tensor(0.5413))  # softplus(0.5413) ≈ 1.0
+
+        self.reset_parameters()
+
+    def reset_parameters(self) -> None:
+        # Centres spread across both binary poles, not clustered at 0.5.
+        nn.init.uniform_(self.rule_centers, 0.0, 1.0)
+        # beta = softplus(0.5413) ≈ 1.0 → moderate, trainable widths.
+        nn.init.constant_(self.rule_raw_beta, 0.5413)
+        nn.init.uniform_(self.rule_consequent_w, -0.5, 0.5)
+        # Spread initial biases so classes are distinguishable at init.
+        class_bias = torch.linspace(-1.0, 1.0, steps=self.num_classes).unsqueeze(1)
+        rule_offsets = torch.linspace(-0.25, 0.25, steps=self.num_rules).unsqueeze(0)
+        with torch.no_grad():
+            self.rule_consequent_b.copy_(class_bias + rule_offsets)
+
+    def forward(self, concepts: torch.Tensor) -> torch.Tensor:
+        # concepts: (B, M) — already sigmoid-transformed, values in [0, 1].
+        x = concepts.unsqueeze(1).unsqueeze(2)               # (B, 1, 1, M)
+        centers = self.rule_centers.unsqueeze(0)             # (1, C, R, M)
+        beta = F.softplus(self.rule_raw_beta).unsqueeze(0)   # (1, C, R, M) > 0
+
+        # Layer 1–2: log-membership, then firing strength = SUM over concepts.
+        log_membership = -0.5 * beta * (x - centers).pow(2)  # (B, C, R, M)
+        omega = log_membership.sum(dim=-1)                   # (B, C, R) — log firing
+
+        # First-order consequent: w · x + b
+        w = self.rule_consequent_w.unsqueeze(0)              # (1, C, R, M)
+        b = self.rule_consequent_b.unsqueeze(0)              # (1, C, R)
+        consequent = (w * x).sum(dim=-1) + b                 # (B, C, R)
+
+        # Layer 3: ADD scaled firing to consequent (log-space gate, no collapse).
+        scale = F.softplus(self.raw_gate_scale)
+        zeta = scale * omega + consequent                    # (B, C, R)
+
+        # Layer 4 (pre-softmax): aggregate rules via logsumexp → class logits.
+        return torch.logsumexp(zeta, dim=-1)                 # (B, C)
+
+
 class JointCBM(nn.Module):
     """Joint Concept Bottleneck Model with sigmoid bottleneck.
 
