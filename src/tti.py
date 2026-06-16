@@ -73,7 +73,7 @@ from torch.utils.data import DataLoader, TensorDataset
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
-from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, ConceptPredictor
+from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier, ConceptPredictor
 from data import N_CLASSES, N_CONCEPTS, load_data
 
 # ADAPTATION #5: the original recomputes the 112-mask from 312-dim train labels.
@@ -160,6 +160,23 @@ def load_test_gt(test_pkl: Path, mask: np.ndarray):
     )
 
 
+def load_instance_gt(test_pkl: Path, regime: str,
+                     instance_labels_path: Path) -> np.ndarray:
+    """Per-image INSTANCE-level GT concepts [N,112] in test.pkl order.
+
+    Mirrors eval_sequential.load_gt: ``regime`` is "hard" (binary) or "soft"
+    (certainty-graded in [0,1]).  Each row is looked up by the record's image id
+    so the order matches predict_concepts / load_test_gt exactly.  This is what
+    makes interventions regime-appropriate: the soft head is intervened with the
+    graded soft GT it was trained against, the hard head with the binary hard GT.
+    """
+    blob = torch.load(instance_labels_path)
+    inst = {int(k): np.asarray(v, dtype=np.float32) for k, v in blob[regime].items()}
+    with open(test_pkl, "rb") as f:
+        data = pickle.load(f)
+    return np.stack([inst[int(rec["id"])] for rec in data]).astype(np.float32)
+
+
 def class_majority_concepts(train_pkl: Path) -> np.ndarray:
     """Class-level concept values [N_CLASSES, 112] from train.pkl (Adaptation #7).
 
@@ -210,6 +227,8 @@ def load_stage2(ckpt: Path, kind: str, num_rules: int, hidden_dim: int,
         m = MLPClassifier(N_CONCEPTS, hidden_dim, N_CLASSES)
     elif kind == "anfis":
         m = FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules)
+    elif kind == "dcnfis":
+        m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules)
     else:
         raise ValueError(f"unknown classifier_kind: {kind}")
     m.load_state_dict(torch.load(ckpt, map_location=device))
@@ -317,12 +336,21 @@ def run_seed(stage1_ckpt: Path, stage2_ckpt: Path, args,
         Path(args.data_dir) / "test.pkl", mask)
     labels_t = torch.from_numpy(labels)
 
-    # ADAPTATION #7: class-level vs instance-level GT.
-    if args.class_level:
+    # Regime-appropriate GT: instance_hard/instance_soft override the pkl's
+    # class-level attribute_label so each head is intervened against the same
+    # source its Stage-1 was trained on (hard=binary, soft=graded).
+    if args.concept_label_source != "class":
+        regime = args.concept_label_source.replace("instance_", "")
+        gt_concepts = load_instance_gt(
+            Path(args.data_dir) / "test.pkl", regime,
+            Path(args.instance_labels_path))                         # [N,112]
+        gt_binary = gt_concepts                                      # per-image instance GT
+    elif args.class_level:
+        # ADAPTATION #7: class-level GT (class-majority concept values).
         table = class_majority_concepts(Path(args.data_dir) / "train.pkl")
         gt_binary = table[labels]                                    # [N,112]
     else:
-        gt_binary = gt_concepts                                      # [N,112]
+        gt_binary = gt_concepts                                      # [N,112] per-image (class-level labels)
 
     # ADAPTATION #1: percentiles over predicted PROBABILITIES (not logits).
     ptl_5 = np.percentile(pred_np, 5, axis=0)                        # [112]
@@ -430,6 +458,7 @@ def main(args: argparse.Namespace) -> None:
             "invisible_policy": args.invisible_policy,
             "use_invisible": args.use_invisible,
             "class_level": args.class_level,
+            "concept_label_source": args.concept_label_source,
             "hard_intervention": args.hard_intervention,
             "seed": args.seed,
         },
@@ -465,17 +494,29 @@ def parse_args() -> argparse.Namespace:
                         "single shared checkpoint")
     p.add_argument("--stage2_ckpts", nargs="+", required=True,
                    help="Stage-2 head state_dict(s), one per seed")
-    p.add_argument("--classifier_kind", choices=["linear", "mlp", "anfis"],
+    p.add_argument("--classifier_kind", choices=["linear", "mlp", "anfis", "dcnfis"],
                    default="linear")  # ADAPTATION #2
     p.add_argument("--num_rules", type=int, default=1,
-                   help="ANFIS rules per class (must match checkpoint)")
+                   help="ANFIS/DCNFIS rules per class (must match checkpoint)")
     p.add_argument("--linear_hidden_dim", type=int, default=512,
                    help="MLP hidden dim (only used when --classifier_kind mlp)")
     p.add_argument("--mode", choices=["random"], default="random")
     p.add_argument("--n_trials", type=int, default=5)
     p.add_argument("--n_groups", type=int, default=28)
     p.add_argument("--class_level", action="store_true",
-                   help="Use class-majority GT (else per-image GT)")  # ADAPTATION #7
+                   help="Use class-majority GT (else per-image GT). Ignored when "
+                        "--concept_label_source is an instance regime.")  # ADAPTATION #7
+    p.add_argument("--concept_label_source", default="class",
+                   choices=["class", "instance_hard", "instance_soft"],
+                   help="GT concept source for the intervention oracle. Exp 5: "
+                        "match the head's regime (hard head -> instance_hard, "
+                        "soft head -> instance_soft) so the injected GT is "
+                        "in-distribution (binary for hard, graded for soft).")
+    p.add_argument("--instance_labels_path",
+                   default="data/instance_concepts/instance_labels.pt",
+                   help="Per-image instance concept labels (built by "
+                        "build_instance_labels.py); used when "
+                        "--concept_label_source is an instance regime.")
     p.add_argument("--invisible_policy",
                    choices=["abstain", "zero", "oracle"], default=None,
                    help="How to treat not-visible concepts (certainty==1). "
