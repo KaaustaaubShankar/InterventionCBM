@@ -199,7 +199,7 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     model = ConceptPredictor(
         num_concepts=N_CONCEPTS,
         pretrained=True,
-        freeze_backbone=False,
+        freeze_backbone=args.freeze_backbone,
     ).to(device)
 
     optimizer = torch.optim.SGD(
@@ -223,6 +223,7 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     print("\n── Stage 1: X → C ───────────────────────────────────────────")
     print(f"   splits : {split_desc}")
     print(f"   concept labels : {args.concept_label_source}")
+    print(f"   backbone : {'FROZEN (head-only linear probe)' if args.freeze_backbone else 'fine-tuned end-to-end'}")
     print(f"   lr={args.s1_lr}  wd={args.s1_weight_decay}  stop_epoch={stop_ep}\n")
 
     for epoch in range(args.epochs):
@@ -523,6 +524,11 @@ def parse_args() -> argparse.Namespace:
                    choices=["class", "instance_hard", "instance_soft"],
                    help="Stage-1 concept targets: class-level (default) or "
                         "per-image instance labels (Exp 5).")
+    # Exp 6: freeze the InceptionV3 backbone and train only the concept head(s).
+    p.add_argument("--freeze_backbone", action="store_true",
+                   help="Freeze the InceptionV3 backbone in stage 1 and train "
+                        "only the concept head(s) — a linear probe on frozen "
+                        "ImageNet features (Exp 6).")
 
     # ── stage 2 ───────────────────────────────────────────────────────────
     # Concept source is always "predicted" for sequential — not a user option.
