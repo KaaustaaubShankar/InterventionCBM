@@ -273,7 +273,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data_dir", default="data/class_attr_data_10")
     p.add_argument("--instance_labels_path",
                    default="data/instance_concepts/instance_labels.pt")
-    p.add_argument("--out_dir", default="experiment_7")
+    p.add_argument("--out_dir", default="outputs/experiment_7")
     p.add_argument("--lr", type=float, default=0.001)
     p.add_argument("--weight_decay", type=float, default=0.00004)
     p.add_argument("--epochs", "-e", type=int, default=1000)
