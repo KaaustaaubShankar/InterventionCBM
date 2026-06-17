@@ -1,15 +1,19 @@
 """
-train_instance_cy_subset.py — Experiment 8.
+train_cy_subset.py — Experiment 8.
 
-Identical to Experiment 7 (train a single C → Y head directly on the GROUND-TRUTH
-instance concept vectors from data/instance_concepts/instance_labels.pt, with NO
-Stage-1 backbone) — but the 112-dim instance concept vector is FIRST RESTRICTED to
-a small set of human-interpretable attribute groups before it reaches the head.
+Train a single C → Y head directly on the CLASS-LEVEL concept vectors stored in
+the class_attr_data_10 pkls (the binary `attribute_label`, length 112), with NO
+Stage-1 backbone — but the 112-dim concept vector is FIRST RESTRICTED to a small
+set of human-interpretable attribute groups before it reaches the head.
 
-Where Exp 7 asks "given ALL 112 perfect instance concepts, how separable are the
-200 classes?", Exp 8 asks "given only these 7 attribute groups (22 concepts), how
+Where Exp 7 asks "given ALL 112 perfect concepts for instance level, how separable are the 200
+classes?", Exp 8 asks "given only these 7 attribute groups (22 concepts) at the class level, how
 far can each head still separate the classes?".  It is the same concept-ceiling
 probe on a deliberately impoverished, interpretable concept bottleneck.
+
+The class concept vectors are class-collapsed (identical for every image of a
+class) and BINARY (values in {0, 1}) — so unlike Exp 7's per-image instance
+vectors there is no hard/soft regime here, just the single binary class vector.
 
 Selected attribute groups (0-indexed columns into the 112-vector) — see
 CONCEPT_GROUPS below:
@@ -23,14 +27,10 @@ CONCEPT_GROUPS below:
     has_bill_color    99, 100, 101
                       -> 22 concepts total (SELECTED_CONCEPTS)
 
-Three heads, each regime:
+Three heads:
     linear   MLPClassifier      (22 -> hidden -> 200), plain 22 -> 200 if hidden=0
     anfis    FirstOrderANFIS    (k rules per class)
     dcnfis   DCNFIS             (k rules per class)
-
-Two regimes live side by side in instance_labels.pt:
-    hard   binary present/visible      values in {0, 1}
-    soft   certainty-graded presence   values in {0, 0.65, 0.85, 0.95}
 
 Protocol (mirrors Exp 7 / the repo's Stage-2 conventions):
     SGD(lr=1e-3, momentum=0.9, wd=4e-5), StepLR(step=1000, gamma=0.1).
@@ -39,9 +39,9 @@ Protocol (mirrors Exp 7 / the repo's Stage-2 conventions):
     not improve for 100 epochs.
 
 Usage:
-    python src/train_instance_cy_subset.py --regime hard --classifier dcnfis --num_rules 4
+    python src/train_instance_cy_subset.py --classifier dcnfis --num_rules 4
     # restrict to a custom column set instead of the 7 default groups:
-    python src/train_instance_cy_subset.py --regime hard --classifier linear \
+    python src/train_instance_cy_subset.py --classifier linear \
         --concept_indices 0,1,2,3,99,100,101
 """
 from __future__ import annotations
@@ -129,38 +129,30 @@ def parse_concept_indices(raw: str | None) -> list[int]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Data — GT instance concepts straight from instance_labels.pt, sliced to subset
+# Data — class-level GT concepts straight from the pkl, sliced to the subset
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_instance_split(
+def load_class_concept_split(
     pkl_path: Path,
-    regime: str,
-    instance_labels_path: Path,
     subset: list[int],
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (concepts [N, len(subset)], labels [N]) for one split.
 
-    Concepts come from instance_labels.pt[regime] keyed by image id and are then
-    restricted to the `subset` columns; class labels come from the pkl (same
-    order as the pkl records).
+    Concepts are the class-level binary `attribute_label` (112-d, class-collapsed)
+    stored in each pkl record, restricted to the `subset` columns; class labels
+    come from the same records.
     """
-    blob = torch.load(instance_labels_path)
-    if regime not in blob:
-        raise KeyError(f"{instance_labels_path} has no '{regime}' table "
-                       f"(found {[k for k in blob if k != 'selected_attr_ids']})")
-    table = {int(k): v for k, v in blob[regime].items()}
-    col_idx = torch.as_tensor(subset, dtype=torch.long)
-
     with open(pkl_path, "rb") as f:
         records = pickle.load(f)
 
+    col_idx = torch.as_tensor(subset, dtype=torch.long)
     concepts, labels = [], []
     for rec in records:
-        rid = int(rec["id"])
-        if rid not in table:
-            raise KeyError(f"image id {rid} missing from {instance_labels_path}")
-        full = torch.as_tensor(table[rid], dtype=torch.float32)  # [112]
-        concepts.append(full.index_select(0, col_idx))           # [len(subset)]
+        full = torch.as_tensor(rec["attribute_label"], dtype=torch.float32)  # [112]
+        if full.numel() != N_CONCEPTS_FULL:
+            raise ValueError(f"{pkl_path}: attribute_label has {full.numel()} "
+                             f"entries, expected {N_CONCEPTS_FULL}")
+        concepts.append(full.index_select(0, col_idx))                       # [len(subset)]
         labels.append(int(rec["class_label"]))
 
     return torch.stack(concepts), torch.tensor(labels, dtype=torch.long)
@@ -220,15 +212,14 @@ def main(args: argparse.Namespace) -> None:
     num_concepts = len(subset)
 
     tag = classifier_tag(args)
-    out_dir = Path(args.out_dir) / args.regime / f"seed_{args.seed}_{tag}"
+    out_dir = Path(args.out_dir) / f"seed_{args.seed}_{tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     data_dir = Path(args.data_dir)
-    inst_path = Path(args.instance_labels_path)
 
-    tr_c, tr_y = load_instance_split(data_dir / "train.pkl", args.regime, inst_path, subset)
-    va_c, va_y = load_instance_split(data_dir / "val.pkl",   args.regime, inst_path, subset)
-    te_c, te_y = load_instance_split(data_dir / "test.pkl",  args.regime, inst_path, subset)
+    tr_c, tr_y = load_class_concept_split(data_dir / "train.pkl", subset)
+    va_c, va_y = load_class_concept_split(data_dir / "val.pkl",   subset)
+    te_c, te_y = load_class_concept_split(data_dir / "test.pkl",  subset)
 
     train_loader = DataLoader(TensorDataset(tr_c, tr_y), batch_size=args.batch_size,
                               shuffle=True, drop_last=True)
@@ -246,7 +237,7 @@ def main(args: argparse.Namespace) -> None:
                                                 gamma=LR_DECAY_SIZE)
     stop_ep = stop_epoch_for(args.lr, args.scheduler_step)
 
-    print(f"\n=== Exp 8 | regime={args.regime} | {tag} | {n_params:,} params ===")
+    print(f"\n=== Exp 8 | class concepts | {tag} | {n_params:,} params ===")
     print(f"   concept subset: {num_concepts}/{N_CONCEPTS_FULL} cols from "
           f"{len(CONCEPT_GROUPS)} groups -> {subset}")
     print(f"   train={len(tr_y)}  val={len(va_y)}  test={len(te_y)}  device={device}")
@@ -300,7 +291,7 @@ def main(args: argparse.Namespace) -> None:
 
     result = {
         "experiment": 8,
-        "regime": args.regime,
+        "concept_source": "class_attribute_label",
         "classifier": args.classifier,
         "tag": tag,
         "num_rules": args.num_rules if args.classifier != "linear" else None,
@@ -324,8 +315,7 @@ def main(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="Exp 8: C→Y heads on a subset of GT instance concepts")
-    p.add_argument("--regime", required=True, choices=["hard", "soft"])
+        description="Exp 8: C→Y heads on a subset of class-level GT concepts")
     p.add_argument("--classifier", required=True, choices=["linear", "anfis", "dcnfis"])
     p.add_argument("--num_rules", type=int, default=4,
                    help="ANFIS/DCNFIS rules per class (ignored for linear)")
@@ -335,8 +325,6 @@ def parse_args() -> argparse.Namespace:
                    help="Comma-separated 0-indexed columns into the 112-vector. "
                         "Default = the 7 Exp-8 attribute groups (22 concepts).")
     p.add_argument("--data_dir", default="data/class_attr_data_10")
-    p.add_argument("--instance_labels_path",
-                   default="data/instance_concepts/instance_labels.pt")
     p.add_argument("--out_dir", default="outputs/experiment_8")
     p.add_argument("--lr", type=float, default=0.001)
     p.add_argument("--weight_decay", type=float, default=0.00004)

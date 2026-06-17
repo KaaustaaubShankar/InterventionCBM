@@ -1,15 +1,13 @@
-# Experiment 8 — C→Y heads on a *subset* of ground-truth instance concepts
+# Experiment 8 — C→Y heads on a *subset* of class-level ground-truth concepts
 
 Same setup as **Experiment 7** — train the three Stage-2 label heads
-(**linear**, **ANFIS**, **DCNFIS**) directly on the per-image **instance**
-concept vectors in `data/instance_concepts/instance_labels.pt`, with **no
-Stage-1 backbone** — but the 112-dim instance vector is first **restricted to 7
-interpretable attribute groups (22 concepts)** before it reaches each head.
+(**linear**, **ANFIS**, **DCNFIS**) directly on the ground-truth concept vectors
+with **no Stage-1 backbone** — but the concepts here are the **class-level**
+binary `attribute_label` (112-d) from the `data/class_attr_data_10` pkls, first
+**restricted to 7 interpretable attribute groups (22 concepts)** before they
+reach each head.
 
-Where Exp 7 measures the concept ceiling given *all* 112 perfect instance
-concepts, Exp 8 measures it given only this small, human-interpretable
-bottleneck: *given just these 7 attribute groups, how far can each head still
-separate the 200 CUB classes?*
+The goal here is to see if the number of concepts is the reason why the ANFIS and DCNFIS are struggling to keep up with the linear head.
 
 ## Concept subset (0-indexed columns into the 112-vector)
 
@@ -25,18 +23,20 @@ separate the 200 CUB classes?*
 | **Total**          |                          | **22** |
 
 These columns are defined in `src/train_instance_cy_subset.py` (`CONCEPT_GROUPS`)
-and verified against `data/instance_concepts/selected_attr_ids.json` names.
+and verified against `data/instance_concepts/selected_attr_ids.json` names. The
+pkl `attribute_label` is on the same canonical 112-attribute selection, so these
+indices map over directly.
 
-## Regimes
+## Concepts
 
-| Regime  | Concept values            | Meaning                          |
-|---------|---------------------------|----------------------------------|
-| `hard`  | `{0, 1}`                  | binary present / visible         |
-| `soft`  | `{0, 0.65, 0.85, 0.95}`   | certainty-graded presence        |
+The class-level `attribute_label` is **class-collapsed** (identical for every
+image of a class, per-class majority vote) and **binary** (`{0, 1}`). Unlike Exp
+7's per-image instance vectors there is no hard/soft regime — just the single
+binary class vector.
 
 ## Protocol
 
-- **Input**: 22-dim instance concept subset per image (hard or soft).
+- **Input**: 22-dim class concept subset per image (binary).
 - **Target**: CUB class label (200-way).
 - **Split**: train on `train`, select the best checkpoint on `val`, report `test`.
 - **Optim**: `SGD(lr=1e-3, momentum=0.9, wd=4e-5)`, `StepLR(step=1000, γ=0.1)`,
@@ -50,30 +50,30 @@ Small heads on 22-dim vectors — runs on CPU.
 
 ```bash
 bash exp8.sh
-# overrides: SEED=1 NUM_RULES=4 REGIMES="hard soft" HEADS="linear anfis dcnfis"
+# overrides: SEED=1 NUM_RULES=4 HEADS="linear anfis dcnfis"
 ```
 
 Or a single head:
 
 ```bash
-python src/train_instance_cy_subset.py --regime hard --classifier dcnfis --num_rules 4
+python src/train_instance_cy_subset.py --classifier dcnfis --num_rules 4
 # custom column subset instead of the 7 default groups:
-python src/train_instance_cy_subset.py --regime hard --classifier linear \
+python src/train_instance_cy_subset.py --classifier linear \
     --concept_indices 0,1,2,3,99,100,101
 ```
 
 ## Files
 
 ```
-exp8.sh                                        driver: all heads × both regimes + summary (repo root)
-src/train_instance_cy_subset.py                one head on one regime, restricted to the subset
+exp8.sh                                        driver: all heads + summary (repo root)
+src/train_instance_cy_subset.py                one head, restricted to the subset
 src/summarize_exp8.py                          aggregate result.json → summary.{json,png}
 outputs/experiment_8/                          outputs (this folder)
-  <regime>/seed_<seed>_<tag>/
+  seed_<seed>_<tag>/
       best_model_<seed>.pth                    best (val-selected) checkpoint
       metrics.csv                              per-epoch train/val curves
       result.json                              best_val_acc, test_acc, params, concept_indices
-  summary.json , summary.png                   cross-head / cross-regime comparison
+  summary.json , summary.png                   cross-head comparison
 ```
 
 ## Results
@@ -82,6 +82,6 @@ _Populated by `src/summarize_exp8.py` after `exp8.sh` completes (seed 1, k=4 rul
 
 <!-- RESULTS_TABLE -->
 
-See `summary.png` for the grouped bar chart (hard vs soft test accuracy per head).
+See `summary.png` for the grouped bar chart (val vs test accuracy per head).
 Compare against Exp 7's full-112 summary to read off how much accuracy the
 22-concept interpretable bottleneck gives up.
