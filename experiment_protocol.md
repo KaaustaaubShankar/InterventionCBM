@@ -353,16 +353,85 @@ The class-level baseline (Exp 1/3 checkpoints) is re-evaluated against the same
 
 ---
 
-## Later On
+## Experiment 6: Frozen-Backbone Instance-Level CBM
 
-### Experiment 7: Membership Function Analysis
+Results from Experiment 5 currently show that the models are having better results with the predicted concepts rather than the ground truth concepts which results in some concerns.
 
-Per-concept difficulty vs. learned MF variance (σ). Hypothesis: harder-to-predict concepts develop wider MFs, meaning ANFIS implicitly encodes concept uncertainty in its structure. Correlate per-concept prediction accuracy with mean learned σ across rules and classes. Visualize MF shapes for the 5 hardest and 5 easiest concepts.
+1. If ground truths are worse, this undermines all testing on interventions since the label predictor cant use the ground truths well. 
+2. What is the label predictor learning if it does better on predicted concepts: is this a symptom of concept leakage?
+3. Since the big difference between experiment 5 and previous ones is we are training on instance level data instead which is much noisier, is there any way we can handle the extra noise better
 
-### Experiment 6: Rule Interpretability Analysis
 
-Global and local rule analysis addressing the audience and scale lenses from Pickering et al.
+To accomodate for 2 and 3, we are freezing the backbone of the Inception to prevent leakage.
 
-- **Global**: for each class, identify top-3 rules by firing strength on correctly classified test instances. Extract top-5 concepts per rule by consequent weight. Convert to natural language and compare with linear model's top-5 weighted concepts for the same class.
-- **Local**: select 10 test instances (5 where ANFIS and linear agree, 5 where they disagree). Show firing strengths per rule, most activated concepts, and final prediction for each.
-- **Disagreement analysis**: characterize whether ANFIS/linear disagreements cluster around instances with higher concept prediction uncertainty.
+### Setup
+
+Stage 1 is a **linear probe**: the ImageNet-pretrained InceptionV3 backbone is frozen and only the concept head is trained, on instance-level targets (`instance_hard` / `instance_soft`). On top of that single frozen Stage-1 we train all three **large** Stage-2 heads — linear (112→512→200), ANFIS (k=4), DCNFIS (k=4) — and evaluate them together. Seed 1; predicted- and GT-concept label accuracy are scored against the instance GT of the matching regime.
+
+### Results
+
+Stage-1 concept accuracy (frozen backbone, vs instance GT): **hard 81.48%**, **soft 81.20%**.
+
+| Regime | Head           | Pred Concepts Acc | GT Concepts Acc | Gap (pred − GT) |
+|--------|----------------|-------------------|-----------------|-----------------|
+| Hard   | Linear (h=512) | 43.17%            | 24.72%          | +18.45pp        |
+| Hard   | ANFIS (k=4)    | 37.80%            | 20.83%          | +16.97pp        |
+| Hard   | DCNFIS (k=4)   | 45.25%            | 18.83%          | +26.42pp        |
+| Soft   | Linear (h=512) | 41.56%            | 23.97%          | +17.59pp        |
+| Soft   | ANFIS (k=4)    | 36.30%            | 19.59%          | +16.71pp        |
+| Soft   | DCNFIS (k=4)   | 44.91%            | 18.47%          | +26.44pp        |
+
+On predicted concepts, **DCNFIS is best, then linear, then ANFIS** in both regimes. But the **inversion from Exp 5 persists even with the backbone frozen**: every head scores higher on predicted concepts than on GT concepts (positive gap), and DCNFIS shows the largest gap (~+26pp). Freezing the backbone therefore does not remove the leakage — the heads are exploiting structure in the predicted concept vectors that the clean GT vectors lack.
+
+### Commands
+
+```bash
+# one-time: build instance-level labels
+python src/build_instance_labels.py
+
+# frozen Stage-1 linear probe + large linear/ANFIS/DCNFIS heads + eval, both regimes
+bash exp6.sh
+#   overrides: SEED=1 NUM_RULES=4 HIDDEN=512 REGIMES="hard soft"
+# → outputs/exp6/<regime>/eval/sequential_eval.json
+```
+
+
+## Experiment 7: Concept Ceiling on GT Instance Concepts
+
+Since our intereventions are worse, the next question is what is the upper bound of our label predictors off of instance level data. Experiment 7 tackles this by training all the models (ANFIS,DCNFIS, Linear) off of the ground truth labels for both instance_hard (binary concepts) and instance_soft(soft concepts)
+
+
+This is the *independent* CBM setting (C→Y on GT concepts), but on instance labels rather than class-level majority votes, and with no Stage-1 backbone — the heads see the human instance concepts directly. It measures the **concept ceiling**: given perfect instance concepts, how separable are the 200 CUB classes? Seed 1, k=4 rules; best checkpoint selected on val, accuracy reported on test.
+
+### Results
+
+| Regime | Head             | Params | Val Acc | Test Acc |
+|--------|------------------|--------|---------|----------|
+| Hard   | Linear (112→200) | 22.6K  | 40.23%  | 39.75%   |
+| Hard   | Linear (h=512)   | 160.5K | 42.82%  | 41.34%   |
+| Hard   | ANFIS (k=4)      | 269.6K | 37.48%  | 36.59%   |
+| Hard   | DCNFIS (k=4)     | 269.6K | 32.89%  | 33.09%   |
+| Soft   | Linear (112→200) | 22.6K  | 40.90%  | 40.27%   |
+| Soft   | Linear (h=512)   | 160.5K | 42.65%  | 41.11%   |
+| Soft   | ANFIS (k=4)      | 269.6K | 38.31%  | 38.04%   |
+| Soft   | DCNFIS (k=4)     | 269.6K | 33.47%  | 33.60%   |
+
+Even with **perfect** instance concepts the ceiling tops out at **~41%** (large linear), versus the near-100% GT-concept accuracy on class-level concepts in Exp 3. Our results show the models are having trouble compressing the instance-level data, which appears to be a fundamental limitation of this approach (handled by a class vector in the original CBM paper and acknowledged by the authors in the appendix). Note the ordering also flips relative to Exp 6: on clean GT concepts **linear wins and DCNFIS is worst** — the reverse of the predicted-concept ranking — suggesting DCNFIS's Exp 6 edge came from exploiting the predicted (leaky) concepts rather than from better class separation.
+
+### Commands
+
+```bash
+bash exp7.sh
+#   overrides: SEED=1 NUM_RULES=4 REGIMES="hard soft" HEADS="linear anfis dcnfis"
+# → outputs/experiment_7/summary.json
+```
+
+
+## Experiment 8
+
+One of the papers I read (Mixture of Experts Concept Bottlneck Models) attempted to use binary conjunctive rules and noticed that for datasets with more than 100 concepts, they had worse error rates. They attributed this "to the rigid nature of purely conjunctive rules: when predictions rely on formulas like c1 ∧ . . . ∧ ck, a single mispredicted concept invalidates the entire rule. This failure mode becomes increasingly critical as K grows". Our rules are conjunctive which as shown before in experiment5 has issues with being dependent on the inputs and firing appropriately (i attempted to handle this with the dcnfis structure).
+
+Experiment 8 attempts to test this theory out (is the number of concepts restricting how our models learns) by training the C→Y heads on a 22-concept interpretable subset (7 attribute groups) of the class-level concept vectors — the binary `attribute_label` (112-d) stored in the `class_attr_data_10` pkls — with no Stage-1 backbone, mirroring Experiment 7's full-112 ceiling probe.
+
+
+
