@@ -268,7 +268,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--classifier", required=True, choices=["linear", "anfis", "dcnfis"])
     p.add_argument("--num_rules", type=int, default=4,
                    help="ANFIS/DCNFIS rules per class (ignored for linear)")
-    p.add_argument("--hidden_dim", type=int, default=0,
+    p.add_argument("--hidden_dim", type=int, default=512,
                    help="Linear MLP hidden size (0 = plain linear 112->200)")
     p.add_argument("--data_dir", default="data/class_attr_data_10")
     p.add_argument("--instance_labels_path",

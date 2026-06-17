@@ -1,0 +1,13 @@
+{
+  "regime": "hard",
+  "classifier": "anfis",
+  "tag": "anfis_r4",
+  "num_rules": 4,
+  "hidden_dim": null,
+  "n_params": 269600,
+  "seed": 1,
+  "best_epoch": 695,
+  "best_val_acc": 37.4791,
+  "test_acc": 36.5896,
+  "ckpt": "experiment_7/hard/seed_1_anfis_r4/best_model_1.pth"
+}
