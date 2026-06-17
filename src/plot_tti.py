@@ -47,24 +47,26 @@ PAIRS = {
     "small": {
         "linear": "small_linear",
         "anfis":  "small_anfis_r1",
+        "dcnfis": "small_dcnfis_r1",
     },
     "large": {
         "linear": "large_linear_h512",
         "anfis":  "large_anfis_r4",
+        "dcnfis": "large_dcnfis_r4",
     },
 }
 
 LABEL = {
-    "small": {"linear": "Linear",        "anfis": "ANFIS (k=1)"},
-    "large": {"linear": "Linear (h=512)", "anfis": "ANFIS (k=4)"},
+    "small": {"linear": "Linear",        "anfis": "ANFIS (k=1)", "dcnfis": "DCNFIS (k=1)"},
+    "large": {"linear": "Linear (h=512)", "anfis": "ANFIS (k=4)", "dcnfis": "DCNFIS (k=4)"},
 }
 
-COLOR = {"linear": "#2166ac", "anfis": "#d6604d"}  # blue / red-orange
+COLOR = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77"}  # blue / red-orange / green
 
 # Policy styling for the overlay plot.
 POLICY_COLOR = {"abstain": "#2166ac", "zero": "#d6604d", "oracle": "#4daf4a"}
 POLICY_LABEL = {"abstain": "abstain", "zero": "zero", "oracle": "oracle"}
-MODEL_STYLE = {"linear": ("-", "^"), "anfis": ("--", "o")}  # triangle / dot
+MODEL_STYLE = {"linear": ("-", "^"), "anfis": ("--", "o"), "dcnfis": ( "-.", "s")}  # triangle / dot
 
 
 # ──────────────────────────────────────────────────────────────────────────────
