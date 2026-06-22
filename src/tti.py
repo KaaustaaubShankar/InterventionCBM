@@ -199,9 +199,14 @@ def class_majority_concepts(train_pkl: Path) -> np.ndarray:
 @torch.no_grad()
 def predict_concepts(ckpt: Path, test_pkl: Path, image_root: Path,
                      batch_size: int, num_workers: int,
-                     device: torch.device) -> torch.Tensor:
-    """Run Stage-1 on test images; return sigmoid concept probabilities [N,112]."""
-    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+                     device: torch.device,
+                     num_concepts: int = N_CONCEPTS) -> torch.Tensor:
+    """Run Stage-1 on test images; return sigmoid concept probabilities [N,K].
+
+    ``num_concepts`` must match the checkpoint's concept-head width (Exp 9: a
+    22-output Stage-1 returns the 22-d bottleneck directly, no slicing).
+    """
+    model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(ckpt, map_location=device))
     model.eval()
     loader = load_data([test_pkl], image_root, batch_size, num_workers=num_workers,

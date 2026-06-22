@@ -188,6 +188,26 @@ def find_class_imbalance(pkl_path: str | Path) -> list[float]:
     return weights
 
 
+def parse_concept_indices(raw: str | None) -> list[int]:
+    """Resolve a concept-subset spec into sorted 0-indexed columns of the 112-vector.
+
+    Empty / None  -> all N_CONCEPTS columns (the default full-bottleneck behaviour,
+    so callers that don't pass --concept_indices are unaffected).
+    A comma-separated string (e.g. "0,1,2,37,38") -> that subset (Exp 9: the 22
+    interpretable columns).  Mirrors train_cy_subset.parse_concept_indices but
+    defaults to the full set rather than the Exp-8 groups.
+    """
+    if raw is None or str(raw).strip() == "":
+        return list(range(N_CONCEPTS))
+    cols = sorted({int(tok) for tok in str(raw).split(",") if tok.strip() != ""})
+    if not cols:
+        raise ValueError("--concept_indices was given but parsed to an empty set")
+    bad = [c for c in cols if not (0 <= c < N_CONCEPTS)]
+    if bad:
+        raise ValueError(f"concept indices out of range [0,{N_CONCEPTS}): {bad}")
+    return cols
+
+
 def load_data(
     pkl_paths: list[str | Path],
     image_root: str | Path,

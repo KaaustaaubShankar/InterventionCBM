@@ -433,5 +433,171 @@ One of the papers I read (Mixture of Experts Concept Bottlneck Models) attempted
 
 Experiment 8 attempts to test this theory out (is the number of concepts restricting how our models learns) by training the C→Y heads on a 22-concept interpretable subset (7 attribute groups) of the class-level concept vectors — the binary `attribute_label` (112-d) stored in the `class_attr_data_10` pkls — with no Stage-1 backbone, mirroring Experiment 7's full-112 ceiling probe.
 
+---
 
+## Experiment 9: Sequential Pipeline & Interventions on the 22-Concept Bottleneck
+
+Experiment 8 measured the **independent** ceiling of the 22-concept bottleneck (heads trained directly on GT concepts, no backbone — the Exp 7 analog). Experiment 9 closes the loop by re-running the full **sequential** X→C→Y pipeline and the human-intervention protocol on that same 22-concept subset — i.e. **Experiments 1–4 redone with 22 concepts instead of 112**.
+
+The point is to test the Mixture-of-Experts-CBM hypothesis from Exp 8 in the realistic predicted-concept + intervention setting rather than only at the GT ceiling: does shrinking the conjunctive bottleneck from 112 → 22 concepts narrow the GT − pred gap (Exp 3) and make group interventions more efficient per user action (Exp 4)? The relationship is exactly Exp 8 : Exp 9 :: Exp 7 : Exp 1–4 — same concept subset, GT/independent vs predicted/sequential.
+
+The 22 concepts are the identical 7 interpretable attribute groups as Experiment 8 (`CONCEPT_GROUPS` in `src/train_cy_subset.py`), given as 0-indexed columns into the 112-vector:
+
+```
+has_bill_shape    0,1,2,3        has_head_pattern  37,38
+has_breast_color  39,40,41,42,43,44   has_bill_length  51,52
+has_wing_shape    76,77          has_tail_pattern  86,87,88
+has_bill_color    99,100,101                      -> 22 concepts
+```
+
+**Concept predictor (Stage 1)**: **retrain** InceptionV3 end-to-end with a **22-output concept head** on the GT concepts sliced to the 22 columns above (seed 1), all other Stage-1 hyperparameters identical to Experiment 1. We deliberately do **not** reuse Exp 1's 112-concept backbone and slice it at inference: that backbone was optimised to predict all 112 attributes jointly, so its 22 surviving logits are still shaped by the other 90 concepts (a leakage path that would make the bottleneck only nominally 22-wide). Retraining a dedicated 22-concept predictor makes the bottleneck genuinely 22-wide end-to-end and keeps the X→C→Y story clean. Concept accuracy is then measured directly over the 22 outputs.
+
+**Implementation note**: a `--concept_indices` flag is threaded through the *whole* sequential pipeline (shared parser `parse_concept_indices` in `src/data.py`; empty = all 112, so existing Exp 1–8 commands are unchanged). It controls every stage at once — Stage 1 builds its `ConceptPredictor` with `len(subset)` outputs and trains on the GT concepts sliced to those columns; Stage-2 training (`train_sequential.py`), the cached-concept builder (`make_concept_dataset.py`), and the evaluator (`eval_sequential.py`) all operate on the resulting 22-d vectors. `train_sequential.py` also writes a `result.json` (Exp-8 schema, with `concept_indices`) into each `stage2_<tag>/` dir so `tti_cy_subset.py` can rebuild the head; that script auto-detects a native-22-output Stage-1 and skips the legacy 112→subset slice. The 22-column string used throughout is:
+
+```bash
+SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
+```
+
+**Run everything** (9.1–9.4: Stage-1 retrain, all Stage-2 heads ×3 seeds, cache, eval, group TTI):
+
+```bash
+bash exp9.sh
+#   overrides: SEEDS="1 2 3" RULES_SMALL=1 RULES_LARGE=4 HIDDEN=512 SKIP_TTI=1
+```
+
+The per-step commands below are what `exp9.sh` runs.
+
+### 9.1 — Replication baseline (= Exp 1, 22 concepts)
+
+Retrain Stage 1 (X→C) with a 22-concept head, then train a linear label predictor sequentially on its 22-d predicted concepts.
+
+**Metrics**: concept accuracy (over the 22 subset concepts), label accuracy with GT concepts, label accuracy with predicted concepts, gap (GT − pred).
+
+```bash
+SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
+
+# Stage 1 (X→C, 22-output InceptionV3) + Stage 2 (C→Y, linear), both on 22 concepts
+python src/train_sequential.py \
+    --classifier linear --seed 1 \
+    --concept_indices "$SUBSET" \
+    --log_dir outputs/exp9
+# Checkpoints:
+#   Stage 1 → outputs/exp9/seed_1_linear/stage1/best_model_1.pth   (22 outputs)
+#   Stage 2 → outputs/exp9/seed_1_linear/stage2_linear/best_model_1.pth
+STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth
+
+# Cache predicted 22-d concept vectors for all splits (reused below)
+python src/make_concept_dataset.py \
+    --stage1_ckpt $STAGE1 \
+    --concept_indices "$SUBSET" \
+    --out_dir outputs/exp9/concept_dataset
+
+# Evaluate: concept acc (22 cols), GT acc, pred acc, gap
+python src/eval_sequential.py \
+    --stage1_ckpt $STAGE1 \
+    --linear_ckpt outputs/exp9/seed_1_linear/stage2_linear/best_model_1.pth \
+    --concept_indices "$SUBSET" \
+    --out_dir outputs/exp9/eval
+```
+
+### 9.2 — Scale comparison (= Exp 2, 22 concepts)
+
+Small and large variants of both linear and ANFIS, all sequential on the 22-d predicted concepts. Stage 1 is shared — the retrained 22-concept backbone from 9.1 (`--skip_stage1`).
+
+- **Small** — Linear: 22 → 200 (`--hidden_dim 0`); ANFIS: k=1 rule per class, 22 unshared MFs per rule.
+- **Large** — Linear: 22 → 512 → 200 MLP; ANFIS: k=4 rules per class.
+
+```bash
+SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
+STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth   # 22-output backbone from 9.1
+
+for SEED in 1 2 3; do
+  # Small ANFIS (k=1)
+  python src/train_sequential.py --classifier anfis --num_rules 1 --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+  # Large ANFIS (k=4)
+  python src/train_sequential.py --classifier anfis --num_rules 4 --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+  # Small linear (seed 1 already done in 9.1)
+  [ "$SEED" != "1" ] && python src/train_sequential.py --classifier linear --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+  # Large linear (22→512→200)
+  python src/train_sequential.py --classifier linear --hidden_dim 512 --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+done
+
+# Evaluate all variants (per seed)
+for SEED in 1 2 3; do
+  python src/eval_sequential.py --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" \
+      --linear_ckpt outputs/exp9/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth \
+      --anfis_ckpt  outputs/exp9/seed_${SEED}_anfis_r1/stage2_anfis_r1/best_model_${SEED}.pth \
+      --num_rules 1 --out_dir outputs/exp9/eval_r1_seed_${SEED}
+
+  python src/eval_sequential.py --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" \
+      --linear_ckpt outputs/exp9/seed_${SEED}_linear_h512/stage2_linear_h512/best_model_${SEED}.pth \
+      --linear_hidden_dim 512 \
+      --anfis_ckpt  outputs/exp9/seed_${SEED}_anfis_r4/stage2_anfis_r4/best_model_${SEED}.pth \
+      --num_rules 4 --out_dir outputs/exp9/eval_r4_seed_${SEED}
+done
+```
+
+### 9.3 — Main results (= Exp 3, 22 concepts)
+
+No new training — pull from the 9.2 checkpoints. Same table shape as Exp 3, plus a row comparing against the full-112 sequential numbers (Exp 3) and the 22-concept GT ceiling (Exp 8) so the effect of the bottleneck and of predicted-vs-GT concepts is visible in one place.
+
+Stage-1 concept accuracy over the 22 subset columns (shared across all rows): _TBD_
+
+| Scale | Model          | Seed | GT Concepts Acc | Pred Concepts Acc | Gap |
+|-------|----------------|------|-----------------|-------------------|-----|
+| Small | Linear         | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Small | Linear         | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Small | Linear         | 3    | _TBD_           | _TBD_             | _TBD_ |
+| Small | ANFIS (k=1)    | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Small | ANFIS (k=1)    | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Small | ANFIS (k=1)    | 3    | _TBD_           | _TBD_             | _TBD_ |
+| Large | Linear (h=512) | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Large | Linear (h=512) | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Large | Linear (h=512) | 3    | _TBD_           | _TBD_             | _TBD_ |
+| Large | ANFIS (k=4)    | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Large | ANFIS (k=4)    | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Large | ANFIS (k=4)    | 3    | _TBD_           | _TBD_             | _TBD_ |
+
+### 9.4 — Intervention protocol (= Exp 4, 22 concepts)
+
+The 22 concepts form **7 mutually exclusive groups** (the attribute groups above). Each group is one-hot per instance, so intervening means setting **all** concepts in a group to their GT binary values at once — the same group-as-unit-of-correction logic as Exp 4, but with 7 groups instead of 27 and no singleton groups (every group has ≥ 2 concepts).
+
+**Group map (positions within the 22-d subset vector, with the original 112-column positions for traceability)**:
+
+| Group | Name             | # concepts | Subset positions | Orig 112 positions |
+|-------|------------------|-----------|------------------|--------------------|
+| 1 | has_bill_shape    | 4 | 0–3   | 0,1,2,3 |
+| 2 | has_head_pattern  | 2 | 4–5   | 37,38 |
+| 3 | has_breast_color  | 6 | 6–11  | 39–44 |
+| 4 | has_bill_length   | 2 | 12–13 | 51,52 |
+| 5 | has_wing_shape    | 2 | 14–15 | 76,77 |
+| 6 | has_tail_pattern  | 3 | 16–18 | 86,87,88 |
+| 7 | has_bill_color    | 3 | 19–21 | 99,100,101 |
+
+**Setup**: on the test set, sweep the fraction of *wrong* groups corrected from 0% to 100% (a group is wrong if its predicted argmax ≠ the GT one-hot), choosing which groups to correct at random, 5 trials × different seeds, report mean ± std. With only 7 groups the sweep is naturally indexed by the number of revealed groups n = 0…7 (= `n_replace` in `tti_cy_subset.py`): n=0 is the genuine predicted-concept accuracy, n=7 is the 22-concept GT ceiling.
+
+**Intervention types** (identical to Exp 4):
+- **Hard** (linear and ANFIS): set the group's concepts to their GT binary values (one → 1, rest → 0).
+- **Graded** (ANFIS only): GT 1 → 0.7, GT 0 → 0.3, applied across the group.
+
+**Output**: accuracy vs. groups intervened (n=0…7), one curve per model/intervention type; intervention efficiency (group corrections to reach 80/85/90% — or the achievable ceiling); and a direct comparison against the 112-concept group-intervention curve from Exp 4 to show whether the smaller bottleneck is more or less efficient per user action.
+
+The intervention reuses `src/tti_cy_subset.py` — it already performs the predicted→GT, per-group sweep — but now the n=0 starting vector comes **straight from the Exp 9 22-output Stage-1** (no column slicing, since the backbone already outputs exactly the 22 concepts), and it is pointed at the Exp 9 (predicted-trained) Stage-2 heads instead of the Exp 8 (GT-trained) ones. (`tti_cy_subset.py`'s slice-to-subset step becomes a no-op / identity when the Stage-1 is already 22-wide.)
+
+```bash
+STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth   # 22-output backbone from 9.1
+
+# Hard + graded group TTI for each Exp 9 head (n=0 predicted … n=7 GT ceiling)
+# run_dirs point at the stage2_<tag>/ folders (they hold best_model + result.json)
+python src/tti_cy_subset.py \
+    --run_dirs outputs/exp9/seed_1_linear_h512/stage2_linear_h512 \
+               outputs/exp9/seed_1_anfis_r4/stage2_anfis_r4 \
+    --stage1_ckpt $STAGE1 \
+    --n_trials 5 \
+    --out_dir outputs/exp9/tti
+```
 

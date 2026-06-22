@@ -36,7 +36,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from data import N_CONCEPTS, build_transform, load_data
+from data import N_CONCEPTS, build_transform, load_data, parse_concept_indices
 from model import ConceptPredictor
 
 # Always use the eval (center-crop) transform for inference, regardless of split.
@@ -54,8 +54,13 @@ def run_inference(
     model: ConceptPredictor,
     loader,
     device: torch.device,
+    col_idx: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Return logits, probs, class labels, and GT concepts for every sample."""
+    """Return logits, probs, class labels, and GT concepts for every sample.
+
+    ``col_idx`` (Exp 9): slice the GT concepts to the bottleneck subset so the
+    cached GT lines up with the model's (already-subset) predictions.
+    """
     model.eval()
 
     all_logits, all_probs, all_class, all_gt = [], [], [], []
@@ -64,6 +69,8 @@ def run_inference(
         images      = images.to(device, non_blocking=True)
         logits      = model(images)                    # (B, K)
         probs       = torch.sigmoid(logits).cpu()
+        if col_idx is not None:
+            attr_labels = attr_labels.index_select(1, col_idx)
         all_logits.append(logits.cpu())
         all_probs.append(probs)
         all_class.append(class_labels)                 # already cpu
@@ -96,10 +103,17 @@ def main(args: argparse.Namespace) -> None:
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
-    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+    subset       = parse_concept_indices(args.concept_indices)
+    num_concepts = len(subset)
+    col_idx      = torch.tensor(subset, dtype=torch.long)
+
+    model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(ckpt_path, map_location=device))
     model.eval()
-    print(f"Loaded stage-1 checkpoint: {ckpt_path}\n")
+    print(f"Loaded stage-1 checkpoint: {ckpt_path}")
+    if num_concepts != N_CONCEPTS:
+        print(f"Concept bottleneck subset: {num_concepts}/{N_CONCEPTS} cols → {subset}")
+    print()
 
     # ── output directory ──────────────────────────────────────────────────
     out_dir = Path(args.out_dir)
@@ -131,7 +145,7 @@ def main(args: argparse.Namespace) -> None:
             concept_label_source=args.concept_label_source,
         )
 
-        tensors = run_inference(model, loader, device)
+        tensors = run_inference(model, loader, device, col_idx)
 
         # ── save tensors ──────────────────────────────────────────────────
         split_dir = out_dir / split
@@ -158,7 +172,10 @@ def main(args: argparse.Namespace) -> None:
     # ── write summary ─────────────────────────────────────────────────────
     summary_path = out_dir / "summary.json"
     with open(summary_path, "w") as f:
-        json.dump({"checkpoint": str(ckpt_path), "splits": summary}, f, indent=2)
+        json.dump({"checkpoint": str(ckpt_path),
+                   "n_concepts": num_concepts,
+                   "concept_indices": subset,
+                   "splits": summary}, f, indent=2)
     print(f"Summary written to {summary_path}")
 
 
@@ -186,6 +203,10 @@ def parse_args() -> argparse.Namespace:
                    choices=["class", "instance_hard", "instance_soft"],
                    help="Which GT concept labels to cache (Exp 5 evaluates "
                         "against instance_hard regardless of training regime).")
+    p.add_argument("--concept_indices", default="",
+                   help="Comma-separated 0-indexed columns into the 112-vector "
+                        "matching the Stage-1 bottleneck (Exp 9: the 22 cols). "
+                        "Empty = all 112 (default).")
     p.add_argument("--batch_size",  type=int, default=64)
     p.add_argument("--num_workers", type=int, default=4)
 

@@ -71,7 +71,7 @@ from torch.utils.data import DataLoader, TensorDataset
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_cy_subset import (  # noqa: E402
-    CONCEPT_GROUPS, build_model, load_class_concept_split,
+    CONCEPT_GROUPS, N_CONCEPTS_FULL, build_model, load_class_concept_split,
 )
 
 
@@ -221,14 +221,32 @@ def build_base_full(args, subset: list[int], data_dir: Path, n_samples: int,
                 f"Stage-1 checkpoint {ckpt} not found. Pass a valid --stage1_ckpt, "
                 f"or --no_stage1 to start from the --baseline constant.")
         from tti import predict_concepts  # lazy: only needs data/image deps here
-        pred = predict_concepts(
-            ckpt, data_dir / "test.pkl", Path(args.image_root),
-            args.batch_size, args.num_workers, device).numpy()      # [N, 112]
-        pred_sub = pred[:, subset].astype(np.float32)               # [N, len(subset)]
+
+        # Detect the checkpoint's concept-head width so we handle both a full
+        # 112-output Stage-1 (Exp 8: predict 112, then slice) and a native
+        # subset-output Stage-1 (Exp 9: predict len(subset) directly, no slice).
+        sd = torch.load(ckpt, map_location="cpu")
+        head_dim = sd["concept_head.weight"].shape[0]
+        if head_dim == len(subset):
+            pred = predict_concepts(
+                ckpt, data_dir / "test.pkl", Path(args.image_root),
+                args.batch_size, args.num_workers, device, len(subset)).numpy()
+            pred_sub = pred.astype(np.float32)                       # already subset-wide
+            slice_note = "subset-native"
+        elif head_dim == N_CONCEPTS_FULL:
+            pred = predict_concepts(
+                ckpt, data_dir / "test.pkl", Path(args.image_root),
+                args.batch_size, args.num_workers, device).numpy()  # [N, 112]
+            pred_sub = pred[:, subset].astype(np.float32)           # [N, len(subset)]
+            slice_note = "sliced-from-112"
+        else:
+            raise ValueError(
+                f"Stage-1 head width {head_dim} matches neither the subset "
+                f"({len(subset)}) nor the full concept set ({N_CONCEPTS_FULL}).")
         if args.binarize_predictions:
             pred_sub = (pred_sub >= 0.5).astype(np.float32)
         space = "binary" if args.binarize_predictions else "prob"
-        return pred_sub, f"stage1:{ckpt.name}({space})"
+        return pred_sub, f"stage1:{ckpt.name}({space},{slice_note})"
 
     if args.baseline == "mean":
         tr_c, _ = load_class_concept_split(data_dir / "train.pkl", subset)

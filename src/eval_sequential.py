@@ -32,7 +32,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier, ConceptPredictor
-from data  import N_CLASSES, N_CONCEPTS, load_data
+from data  import N_CLASSES, N_CONCEPTS, load_data, parse_concept_indices
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -79,9 +79,10 @@ def predict_concepts(
     batch_size: int,
     num_workers: int,
     device: torch.device,
+    num_concepts: int = N_CONCEPTS,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run Stage-1 on images; return (sigmoid_probs [N,112], class_labels [N])."""
-    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+    """Run Stage-1 on images; return (sigmoid_probs [N,K], class_labels [N])."""
+    model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(ckpt, map_location=device))
     model.eval()
     loader = load_data(pkl_paths, image_root, batch_size, num_workers=num_workers)
@@ -97,23 +98,26 @@ def predict_concepts(
 # Model loading
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_linear(ckpt: Path, device: torch.device, hidden_dim: int = 0):
+def load_linear(ckpt: Path, device: torch.device, hidden_dim: int = 0,
+                num_concepts: int = N_CONCEPTS):
     if hidden_dim > 0:
-        m = MLPClassifier(N_CONCEPTS, hidden_dim, N_CLASSES).to(device)
+        m = MLPClassifier(num_concepts, hidden_dim, N_CLASSES).to(device)
     else:
-        m = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+        m = ConceptClassifier(num_concepts, N_CLASSES).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
 
-def load_anfis(ckpt: Path, num_rules: int, device: torch.device) -> FirstOrderANFISClassifier:
-    m = FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+def load_anfis(ckpt: Path, num_rules: int, device: torch.device,
+               num_concepts: int = N_CONCEPTS) -> FirstOrderANFISClassifier:
+    m = FirstOrderANFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
 
-def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device) -> DCNFISClassifier:
-    m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device,
+                num_concepts: int = N_CONCEPTS) -> DCNFISClassifier:
+    m = DCNFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
@@ -169,17 +173,24 @@ def main(args: argparse.Namespace) -> None:
 
     data_dir = Path(args.data_dir)
 
+    subset       = parse_concept_indices(args.concept_indices)
+    num_concepts = len(subset)
+    col_idx      = torch.tensor(subset, dtype=torch.long)
+
     # ── GT concepts + labels ──────────────────────────────────────────────────
     print(f"Loading ground-truth test concepts (source={args.concept_label_source})…")
     gt_concepts, gt_labels = load_gt([data_dir / "test.pkl"], args.concept_label_source)
+    gt_concepts = gt_concepts.index_select(1, col_idx)   # restrict to the bottleneck subset
     N = gt_concepts.shape[0]
-    print(f"  {N} test samples\n")
+    print(f"  {N} test samples"
+          + (f"  |  concept subset: {num_concepts}/{N_CONCEPTS}" if num_concepts != N_CONCEPTS else "")
+          + "\n")
 
     # ── Predicted concepts ────────────────────────────────────────────────────
     print("Running Stage-1 inference on test images…")
     pred_concepts, _ = predict_concepts(
         Path(args.stage1_ckpt), [data_dir / "test.pkl"],
-        Path(args.image_root), args.batch_size, args.num_workers, device,
+        Path(args.image_root), args.batch_size, args.num_workers, device, num_concepts,
     )
 
     c_acc = concept_accuracy(pred_concepts, gt_concepts)
@@ -188,12 +199,12 @@ def main(args: argparse.Namespace) -> None:
     # ── Load C→Y models ───────────────────────────────────────────────────────
     cy_models: dict[str, nn.Module] = {}
     if args.linear_ckpt:
-        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim)
+        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim, num_concepts)
     if args.anfis_ckpt:
-        cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device)
+        cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device, num_concepts)
     if args.dcnfis_ckpt:
         dcnfis_rules = args.dcnfis_num_rules if args.dcnfis_num_rules > 0 else args.num_rules
-        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device)
+        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device, num_concepts)
     if not cy_models:
         raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt / --dcnfis_ckpt")
 
@@ -326,6 +337,10 @@ def parse_args() -> argparse.Namespace:
                    choices=["class", "instance_hard", "instance_soft"],
                    help="GT concept labels for concept-accuracy scoring "
                         "(Exp 5: use instance_hard).")
+    p.add_argument("--concept_indices", default="",
+                   help="Comma-separated 0-indexed columns into the 112-vector "
+                        "matching the Stage-1/Stage-2 bottleneck (Exp 9: the 22 "
+                        "cols). Empty = all 112 (default).")
     p.add_argument("--out_dir",      default="outputs/sequential_eval")
     p.add_argument("--batch_size",   type=int, default=64)
     p.add_argument("--num_workers",  type=int, default=4)

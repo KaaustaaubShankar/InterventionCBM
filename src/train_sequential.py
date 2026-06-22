@@ -59,7 +59,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from data import (
     N_CLASSES, N_CONCEPTS,
-    build_transform, find_class_imbalance, load_data,
+    build_transform, find_class_imbalance, load_data, parse_concept_indices,
 )
 
 # Inference always uses the eval transform regardless of split name.
@@ -125,11 +125,15 @@ def run_xc_epoch(
     concept_weights: torch.Tensor,
     device: torch.device,
     is_training: bool,
+    col_idx: torch.Tensor | None = None,
 ) -> dict[str, float]:
     """One epoch for X → C.
 
     Loss = (Σ_k w_k * BCE_k(main) + 0.4 * Σ_k w_k * BCE_k(aux)) / K
     Matches original -bottleneck -normalize_loss: total_loss = sum(attr_losses) / n_attributes.
+
+    ``col_idx`` (Exp 9): when set, the GT concept targets are sliced to those
+    columns so the model is trained against only the subset bottleneck.
     """
     model.train() if is_training else model.eval()
     K = concept_weights.shape[0]
@@ -141,6 +145,8 @@ def run_xc_epoch(
         for images, _class_labels, attr_labels in loader:
             images      = images.to(device, non_blocking=True)
             attr_labels = attr_labels.to(device, non_blocking=True)
+            if col_idx is not None:
+                attr_labels = attr_labels.index_select(1, col_idx)
 
             if is_training:
                 main_logits, aux_logits = model(images)
@@ -165,10 +171,17 @@ def run_xc_epoch(
     return {"loss": loss_m.avg, "concept_acc": acc_m.avg}
 
 
-def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
-    """Train ConceptPredictor (X → C).  Returns path to best checkpoint."""
+def train_stage1(args: argparse.Namespace, device: torch.device,
+                 subset: list[int]) -> Path:
+    """Train ConceptPredictor (X → C).  Returns path to best checkpoint.
+
+    ``subset`` selects which of the 112 concept columns the predictor learns
+    (Exp 9: 22 columns); defaults to all 112 elsewhere.
+    """
     log_dir = Path(args.log_dir) / "stage1"
     log_dir.mkdir(parents=True, exist_ok=True)
+    num_concepts = len(subset)
+    col_idx = torch.tensor(subset, dtype=torch.long, device=device)
 
     data_dir   = Path(args.data_dir)
     image_root = Path(args.image_root)
@@ -194,10 +207,11 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
                                   concept_label_source=cls_src)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
+    imbalance       = [imbalance[i] for i in subset]          # restrict to the bottleneck
     concept_weights = build_concept_weights(imbalance, device)
 
     model = ConceptPredictor(
-        num_concepts=N_CONCEPTS,
+        num_concepts=num_concepts,
         pretrained=True,
         freeze_backbone=args.freeze_backbone,
     ).to(device)
@@ -222,6 +236,8 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
 
     print("\n── Stage 1: X → C ───────────────────────────────────────────")
     print(f"   splits : {split_desc}")
+    print(f"   concepts : {num_concepts}/{N_CONCEPTS}"
+          f"{'  (subset: ' + str(subset) + ')' if num_concepts != N_CONCEPTS else ''}")
     print(f"   concept labels : {args.concept_label_source}")
     print(f"   backbone : {'FROZEN (head-only linear probe)' if args.freeze_backbone else 'fine-tuned end-to-end'}")
     print(f"   lr={args.s1_lr}  wd={args.s1_weight_decay}  stop_epoch={stop_ep}\n")
@@ -229,8 +245,8 @@ def train_stage1(args: argparse.Namespace, device: torch.device) -> Path:
     for epoch in range(args.epochs):
         t0 = time.time()
 
-        tr = run_xc_epoch(model, train_loader, optimizer, concept_weights, device, True)
-        te = run_xc_epoch(model, val_loader,   None,      concept_weights, device, False)
+        tr = run_xc_epoch(model, train_loader, optimizer, concept_weights, device, True, col_idx)
+        te = run_xc_epoch(model, val_loader,   None,      concept_weights, device, False, col_idx)
 
         if epoch < stop_ep:
             scheduler.step()
@@ -279,9 +295,14 @@ def _predict_concepts(
     batch_size: int,
     num_workers: int,
     device: torch.device,
+    num_concepts: int = N_CONCEPTS,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run trained ConceptPredictor on images; return (sigmoid_concepts [N,K], labels [N])."""
-    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+    """Run trained ConceptPredictor on images; return (sigmoid_concepts [N,K], labels [N]).
+
+    The Stage-1 predictor already outputs exactly ``num_concepts`` (Exp 9: 22),
+    so its predictions are the bottleneck vector directly — no column slicing here.
+    """
+    model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(model_path, map_location=device))
     model.eval()
 
@@ -301,6 +322,7 @@ def _make_cy_loaders(
     args: argparse.Namespace,
     stage1_ckpt: Path,
     device: torch.device,
+    num_concepts: int = N_CONCEPTS,
 ) -> tuple[DataLoader, DataLoader]:
     """Build (train_loader, val_loader) for the C → Y stage.
 
@@ -318,10 +340,10 @@ def _make_cy_loaders(
     print(f"  Concept source: predicted (running stage-1 inference…)  ({split_desc})")
     tr_c, tr_y = _predict_concepts(stage1_ckpt, train_pkls,
                                    image_root, args.batch_size,
-                                   args.num_workers, device)
+                                   args.num_workers, device, num_concepts)
     va_c, va_y = _predict_concepts(stage1_ckpt, eval_pkls,
                                    image_root, args.batch_size,
-                                   args.num_workers, device)
+                                   args.num_workers, device, num_concepts)
 
     train_loader = DataLoader(TensorDataset(tr_c, tr_y), batch_size=args.batch_size,
                               shuffle=True,  drop_last=True,  num_workers=0, pin_memory=True)
@@ -380,29 +402,31 @@ def train_stage2(
     args: argparse.Namespace,
     stage1_ckpt: Path,
     device: torch.device,
+    subset: list[int],
 ) -> Path:
     """Train C → Y on predicted concept vectors.  Returns path to best checkpoint."""
     # Log dir includes classifier type so reruns don't collide.
     classifier_tag = _classifier_tag(args)
     log_dir = Path(args.log_dir) / f"stage2_{classifier_tag}"
     log_dir.mkdir(parents=True, exist_ok=True)
+    num_concepts = len(subset)
 
-    train_loader, val_loader = _make_cy_loaders(args, stage1_ckpt, device)
+    train_loader, val_loader = _make_cy_loaders(args, stage1_ckpt, device, num_concepts)
 
     if args.classifier == "linear":
         if args.hidden_dim > 0:
-            model = MLPClassifier(N_CONCEPTS, args.hidden_dim, N_CLASSES).to(device)
+            model = MLPClassifier(num_concepts, args.hidden_dim, N_CLASSES).to(device)
         else:
-            model = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+            model = ConceptClassifier(num_concepts, N_CLASSES).to(device)
     elif args.classifier == "dcnfis":
         model = DCNFISClassifier(
-            num_concepts=N_CONCEPTS,
+            num_concepts=num_concepts,
             num_classes=N_CLASSES,
             num_rules=args.num_rules,
         ).to(device)
     else:
         model = FirstOrderANFISClassifier(
-            num_concepts=N_CONCEPTS,
+            num_concepts=num_concepts,
             num_classes=N_CLASSES,
             num_rules=args.num_rules,
         ).to(device)
@@ -468,6 +492,29 @@ def train_stage2(
             break
 
     print(f"\nStage 2 done.  Best class acc: {best_test_acc:.2f}% at epoch {best_epoch}")
+
+    # result.json — describes the trained head so downstream tools (e.g.
+    # tti_cy_subset.py) can rebuild it from this dir alone.  Same schema as the
+    # Exp-8 heads, with concept_indices recording the bottleneck subset.
+    n_params = sum(p.numel() for p in model.parameters())
+    result = {
+        "experiment": 9 if num_concepts != N_CONCEPTS else 1,
+        "concept_source": "predicted",
+        "classifier": args.classifier,
+        "tag": classifier_tag,
+        "num_rules": args.num_rules if args.classifier != "linear" else None,
+        "hidden_dim": args.hidden_dim if args.classifier == "linear" else None,
+        "n_concepts": num_concepts,
+        "concept_indices": list(subset),
+        "n_params": n_params,
+        "seed": args.seed,
+        "best_epoch": best_epoch,
+        "best_val_acc": round(best_test_acc, 4),
+        "test_acc": None,                # test number comes from eval_sequential.py
+        "ckpt": str(ckpt_path),
+    }
+    with open(log_dir / "result.json", "w") as f:
+        json.dump(result, f, indent=2)
     return ckpt_path
 
 
@@ -485,16 +532,19 @@ def main(args: argparse.Namespace) -> None:
     with open(log_dir / "args.json", "w") as f:
         json.dump(vars(args), f, indent=2)
 
+    # Concept bottleneck subset (Exp 9); empty/None → all 112 columns.
+    subset = parse_concept_indices(args.concept_indices)
+
     # ── Stage 1 ───────────────────────────────────────────────────────────
     if args.skip_stage1:
         assert args.stage1_ckpt, "--stage1_ckpt required when --skip_stage1 is set"
         stage1_ckpt = Path(args.stage1_ckpt)
         print(f"Skipping stage 1 — using checkpoint: {stage1_ckpt}")
     else:
-        stage1_ckpt = train_stage1(args, device)
+        stage1_ckpt = train_stage1(args, device, subset)
 
     # ── Stage 2 ───────────────────────────────────────────────────────────
-    train_stage2(args, stage1_ckpt, device)
+    train_stage2(args, stage1_ckpt, device, subset)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -529,6 +579,12 @@ def parse_args() -> argparse.Namespace:
                    help="Freeze the InceptionV3 backbone in stage 1 and train "
                         "only the concept head(s) — a linear probe on frozen "
                         "ImageNet features (Exp 6).")
+    # Exp 9: restrict the concept bottleneck to a subset of the 112 columns.
+    p.add_argument("--concept_indices", default="",
+                   help="Comma-separated 0-indexed columns into the 112-vector to "
+                        "use as the bottleneck (Exp 9: the 22 interpretable cols). "
+                        "Stage 1 outputs only these concepts and Stage 2 consumes "
+                        "them. Empty = all 112 (default).")
 
     # ── stage 2 ───────────────────────────────────────────────────────────
     # Concept source is always "predicted" for sequential — not a user option.
