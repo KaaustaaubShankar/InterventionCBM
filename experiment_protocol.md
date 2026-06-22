@@ -458,14 +458,17 @@ has_bill_color    99,100,101                      -> 22 concepts
 SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
 ```
 
-**Run everything** (9.1–9.4: Stage-1 retrain, all Stage-2 heads ×3 seeds, cache, eval, group TTI):
+**Run everything** in two scripts — `exp9.sh` does training + eval (9.1–9.3); `tti_exp9.sh` does the interventions and plots (9.4):
 
 ```bash
-bash exp9.sh
-#   overrides: SEEDS="1 2 3" RULES_SMALL=1 RULES_LARGE=4 HIDDEN=512 SKIP_TTI=1
+bash exp9.sh        # 9.1-9.3: Stage-1 retrain, all 6 heads ×3 seeds, cache, eval
+#   overrides: SEEDS="1 2 3" RULES_SMALL=1 RULES_LARGE=4 HIDDEN=512
+
+bash tti_exp9.sh    # 9.4: group TTI per policy ×head ×seed, then plot_tti overlays
+#   overrides: POLICIES, SEEDS, RULES_SMALL, RULES_LARGE, HIDDEN, N_TRIALS, SKIP_PLOT=1
 ```
 
-The per-step commands below are what `exp9.sh` runs.
+The per-step commands below are what these scripts run.
 
 ### 9.1 — Replication baseline (= Exp 1, 22 concepts)
 
@@ -502,22 +505,22 @@ python src/eval_sequential.py \
 
 ### 9.2 — Scale comparison (= Exp 2, 22 concepts)
 
-Small and large variants of both linear and ANFIS, all sequential on the 22-d predicted concepts. Stage 1 is shared — the retrained 22-concept backbone from 9.1 (`--skip_stage1`).
+Small and large variants of linear, ANFIS, and DCNFIS, all sequential on the 22-d predicted concepts. Stage 1 is shared — the retrained 22-concept backbone from 9.1 (`--skip_stage1`). DCNFIS is included here (unlike Exp 1–4) so 9.4 can overlay all three head families, mirroring Exp 8.
 
-- **Small** — Linear: 22 → 200 (`--hidden_dim 0`); ANFIS: k=1 rule per class, 22 unshared MFs per rule.
-- **Large** — Linear: 22 → 512 → 200 MLP; ANFIS: k=4 rules per class.
+- **Small** — Linear: 22 → 200 (`--hidden_dim 0`); ANFIS / DCNFIS: k=1 rule per class.
+- **Large** — Linear: 22 → 512 → 200 MLP; ANFIS / DCNFIS: k=4 rules per class.
 
 ```bash
 SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
 STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth   # 22-output backbone from 9.1
 
 for SEED in 1 2 3; do
-  # Small ANFIS (k=1)
-  python src/train_sequential.py --classifier anfis --num_rules 1 --seed $SEED \
-      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
-  # Large ANFIS (k=4)
-  python src/train_sequential.py --classifier anfis --num_rules 4 --seed $SEED \
-      --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+  for K in 1 4; do                       # k=1 (small) and k=4 (large) fuzzy heads
+    python src/train_sequential.py --classifier anfis  --num_rules $K --seed $SEED \
+        --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+    python src/train_sequential.py --classifier dcnfis --num_rules $K --seed $SEED \
+        --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
+  done
   # Small linear (seed 1 already done in 9.1)
   [ "$SEED" != "1" ] && python src/train_sequential.py --classifier linear --seed $SEED \
       --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
@@ -526,18 +529,22 @@ for SEED in 1 2 3; do
       --skip_stage1 --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" --log_dir outputs/exp9
 done
 
-# Evaluate all variants (per seed)
+# Evaluate all variants (per seed) — small trio then large trio
 for SEED in 1 2 3; do
   python src/eval_sequential.py --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" \
       --linear_ckpt outputs/exp9/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth \
       --anfis_ckpt  outputs/exp9/seed_${SEED}_anfis_r1/stage2_anfis_r1/best_model_${SEED}.pth \
-      --num_rules 1 --out_dir outputs/exp9/eval_r1_seed_${SEED}
+      --num_rules 1 \
+      --dcnfis_ckpt outputs/exp9/seed_${SEED}_dcnfis_r1/stage2_dcnfis_r1/best_model_${SEED}.pth \
+      --dcnfis_num_rules 1 --out_dir outputs/exp9/eval_r1_seed_${SEED}
 
   python src/eval_sequential.py --stage1_ckpt $STAGE1 --concept_indices "$SUBSET" \
       --linear_ckpt outputs/exp9/seed_${SEED}_linear_h512/stage2_linear_h512/best_model_${SEED}.pth \
       --linear_hidden_dim 512 \
       --anfis_ckpt  outputs/exp9/seed_${SEED}_anfis_r4/stage2_anfis_r4/best_model_${SEED}.pth \
-      --num_rules 4 --out_dir outputs/exp9/eval_r4_seed_${SEED}
+      --num_rules 4 \
+      --dcnfis_ckpt outputs/exp9/seed_${SEED}_dcnfis_r4/stage2_dcnfis_r4/best_model_${SEED}.pth \
+      --dcnfis_num_rules 4 --out_dir outputs/exp9/eval_r4_seed_${SEED}
 done
 ```
 
@@ -555,12 +562,18 @@ Stage-1 concept accuracy over the 22 subset columns (shared across all rows): _T
 | Small | ANFIS (k=1)    | 1    | _TBD_           | _TBD_             | _TBD_ |
 | Small | ANFIS (k=1)    | 2    | _TBD_           | _TBD_             | _TBD_ |
 | Small | ANFIS (k=1)    | 3    | _TBD_           | _TBD_             | _TBD_ |
+| Small | DCNFIS (k=1)   | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Small | DCNFIS (k=1)   | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Small | DCNFIS (k=1)   | 3    | _TBD_           | _TBD_             | _TBD_ |
 | Large | Linear (h=512) | 1    | _TBD_           | _TBD_             | _TBD_ |
 | Large | Linear (h=512) | 2    | _TBD_           | _TBD_             | _TBD_ |
 | Large | Linear (h=512) | 3    | _TBD_           | _TBD_             | _TBD_ |
 | Large | ANFIS (k=4)    | 1    | _TBD_           | _TBD_             | _TBD_ |
 | Large | ANFIS (k=4)    | 2    | _TBD_           | _TBD_             | _TBD_ |
 | Large | ANFIS (k=4)    | 3    | _TBD_           | _TBD_             | _TBD_ |
+| Large | DCNFIS (k=4)   | 1    | _TBD_           | _TBD_             | _TBD_ |
+| Large | DCNFIS (k=4)   | 2    | _TBD_           | _TBD_             | _TBD_ |
+| Large | DCNFIS (k=4)   | 3    | _TBD_           | _TBD_             | _TBD_ |
 
 ### 9.4 — Intervention protocol (= Exp 4, 22 concepts)
 
@@ -580,24 +593,30 @@ The 22 concepts form **7 mutually exclusive groups** (the attribute groups above
 
 **Setup**: on the test set, sweep the fraction of *wrong* groups corrected from 0% to 100% (a group is wrong if its predicted argmax ≠ the GT one-hot), choosing which groups to correct at random, 5 trials × different seeds, report mean ± std. With only 7 groups the sweep is naturally indexed by the number of revealed groups n = 0…7 (= `n_replace` in `tti_cy_subset.py`): n=0 is the genuine predicted-concept accuracy, n=7 is the 22-concept GT ceiling.
 
-**Intervention types** (identical to Exp 4):
-- **Hard** (linear and ANFIS): set the group's concepts to their GT binary values (one → 1, rest → 0).
-- **Graded** (ANFIS only): GT 1 → 0.7, GT 0 → 0.3, applied across the group.
+**What the sweep does**: the predicted→GT group reveal — at each step the chosen groups are revealed (to GT, subject to the visibility policy below), `n_trials` random group orderings per step, max over trials (the Exp 4 metric). The n=0 starting vector comes **straight from the Exp 9 22-output Stage-1** (no column slicing — the backbone already outputs exactly the 22 concepts; `tti_cy_subset.py` auto-detects this), and the heads are the Exp 9 predicted-trained ones (not Exp 8's GT-trained heads).
 
-**Output**: accuracy vs. groups intervened (n=0…7), one curve per model/intervention type; intervention efficiency (group corrections to reach 80/85/90% — or the achievable ceiling); and a direct comparison against the 112-concept group-intervention curve from Exp 4 to show whether the smaller bottleneck is more or less efficient per user action.
+**Visibility policies** (per-image annotator certainty): each record's 312-long `attribute_certainty` (1 = not visible … 4 = definitely) is sliced to the 22 concepts via `selected_attr_ids.json` (the 112→312 column map; `attribute_id = value + 1`), giving genuine per-image visibility. The same three policies as full-112 Exp 4 apply:
+- **abstain** — never reveal not-visible concepts (certainty == 1); they keep the model's prediction (paper method).
+- **zero** — reveal not-visible concepts as 0 (repo behavior).
+- **oracle** — ignore visibility, reveal GT (optimistic bound; identical to the original subset sweep, the default).
 
-The intervention reuses `src/tti_cy_subset.py` — it already performs the predicted→GT, per-group sweep — but now the n=0 starting vector comes **straight from the Exp 9 22-output Stage-1** (no column slicing, since the backbone already outputs exactly the 22 concepts), and it is pointed at the Exp 9 (predicted-trained) Stage-2 heads instead of the Exp 8 (GT-trained) ones. (`tti_cy_subset.py`'s slice-to-subset step becomes a no-op / identity when the Stage-1 is already 22-wide.)
+(The **graded** ANFIS soft-confidence variant is still not part of the subset sweep — that would need extending `tti_cy_subset.py`.)
+
+**Output**: `tti_exp9.sh` runs `tti_cy_subset.py` once per policy × head × seed into `plot_tti`'s policy-namespaced layout (`outputs/exp9/tti/<policy>/<run_prefix>_seed<seed>/`), then `plot_tti.py` produces — per policy — the small & large overlays (Linear / ANFIS / DCNFIS) per seed and seed-averaged, plus a cross-policy `policy_comparison.png`. The run-folder names must match `plot_tti.py`'s `PAIRS` exactly (`small_linear`, `small_anfis_r1`, `small_dcnfis_r1`, `large_linear_h512`, `large_anfis_r4`, `large_dcnfis_r4`).
 
 ```bash
-STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth   # 22-output backbone from 9.1
+# whole of 9.4 in one go (3 policies × 6 heads × seeds → curves → overlays + policy plot)
+bash tti_exp9.sh
+#   overrides: POLICIES="abstain zero oracle" SEEDS="1 2 3" N_TRIALS=5
 
-# Hard + graded group TTI for each Exp 9 head (n=0 predicted … n=7 GT ceiling)
-# run_dirs point at the stage2_<tag>/ folders (they hold best_model + result.json)
+# …under the hood, per policy × head × seed (run_dir = the stage2_<tag>/ folder):
+STAGE1=outputs/exp9/seed_1_linear/stage1/best_model_1.pth   # 22-output backbone from 9.1
 python src/tti_cy_subset.py \
-    --run_dirs outputs/exp9/seed_1_linear_h512/stage2_linear_h512 \
-               outputs/exp9/seed_1_anfis_r4/stage2_anfis_r4 \
-    --stage1_ckpt $STAGE1 \
-    --n_trials 5 \
-    --out_dir outputs/exp9/tti
+    --run_dirs outputs/exp9/seed_1_dcnfis_r1/stage2_dcnfis_r1 \
+    --stage1_ckpt $STAGE1 --n_trials 5 --invisible_policy abstain \
+    --out_dir outputs/exp9/tti/abstain/small_dcnfis_r1_seed1   # name matches plot_tti's PAIRS
+
+# …then per-policy overlays + cross-policy comparison:
+python src/plot_tti.py --tti_dir outputs/exp9/tti --out_dir outputs/exp9/plots
 ```
 

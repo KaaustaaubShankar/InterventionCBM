@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import pickle
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -73,6 +74,39 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train_cy_subset import (  # noqa: E402
     CONCEPT_GROUPS, N_CONCEPTS_FULL, build_model, load_class_concept_split,
 )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Visibility / annotator certainty (for the abstain / zero / oracle policies)
+# ─────────────────────────────────────────────────────────────────────────────
+
+DEFAULT_ATTR_IDS_JSON = "data/instance_concepts/selected_attr_ids.json"
+
+
+def certainty_indices_for_subset(subset: list[int],
+                                 attr_ids_json: str = DEFAULT_ATTR_IDS_JSON) -> list[int]:
+    """0-based indices into the 312-long ``attribute_certainty`` for each subset column.
+
+    ``subset`` are 0-based columns of the 112-vector (the head's input order).
+    selected_attr_ids.json maps every 112-column to its 0-based position in the full
+    312 CUB attribute set (attribute_id in attributes.txt = value + 1), so this
+    returns the certainty column to read for each of the head's concepts, in order.
+    """
+    sel = json.loads(Path(attr_ids_json).read_text())["selected_attr_ids"]  # 112 -> 0-based 312
+    return [int(sel[c]) for c in subset]
+
+
+def load_test_certainty(test_pkl: Path, cert_idx_312: list[int]) -> np.ndarray:
+    """Per-image annotator certainty [N, len(subset)] for the subset concepts.
+
+    Values: 1=not visible, 2=guessing, 3=probably, 4=definitely. Read from each
+    record's 312-long ``attribute_certainty`` (per-image; varies within a class),
+    sliced to ``cert_idx_312`` and kept in test.pkl order to match gt/predictions.
+    """
+    with open(test_pkl, "rb") as f:
+        data = pickle.load(f)
+    idx = np.asarray(cert_idx_312, dtype=np.int64)
+    return np.stack([np.asarray(r["attribute_certainty"])[idx] for r in data]).astype(np.int64)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -174,18 +208,33 @@ def top1_acc(model: nn.Module, concepts: np.ndarray, labels: torch.Tensor,
 
 def run_seed(model: nn.Module, gt: np.ndarray, base_full: np.ndarray,
              labels: torch.Tensor, G: np.ndarray, args,
-             device: torch.device) -> tuple[list[float], list[float], float, float]:
+             device: torch.device,
+             interv_vals: np.ndarray | None = None,
+             abstain_mask: np.ndarray | None = None,
+             ) -> tuple[list[float], list[float], float, float]:
     """Full n_replace = 0..n_groups sweep for one head/seed.
 
     ``base_full`` is the per-image starting vector [N, n_concepts] — either the
-    Stage-1 predicted concepts or a broadcast constant baseline.  Returns
-    (max_curve, mean_curve, baseline_acc, gt_acc).
+    Stage-1 predicted concepts or a broadcast constant baseline.
+
+    Visibility policy (mirrors tti.py):
+      * ``interv_vals`` [N, n_concepts] are the values a revealed concept is set to
+        (default = ``gt``; the ``zero`` policy zeroes not-visible cells here).
+      * ``abstain_mask`` [N, n_concepts] marks concepts that are NEVER revealed
+        (the ``abstain`` policy: not-visible concepts keep their predicted value).
+    Defaults reproduce the ``oracle`` policy (reveal GT regardless of visibility).
+
+    Returns (max_curve, mean_curve, baseline_acc, gt_acc).
     """
     n_samples = gt.shape[0]
     n_groups = G.shape[0]
+    if interv_vals is None:
+        interv_vals = gt
+    if abstain_mask is None:
+        abstain_mask = np.zeros(gt.shape, dtype=bool)
 
     baseline_acc = top1_acc(model, base_full, labels, device)   # n_replace = 0
-    gt_acc = top1_acc(model, gt, labels, device)                # n_replace = n_groups
+    gt_acc = top1_acc(model, gt, labels, device)                # pure-GT reference
 
     rng = np.random.default_rng(args.seed)
     max_curve, mean_curve = [], []
@@ -193,7 +242,8 @@ def run_seed(model: nn.Module, gt: np.ndarray, base_full: np.ndarray,
         trial_accs = []
         for _ in range(args.n_trials):
             mask = sample_group_mask(n_samples, n_replace, G, rng)  # [N, n_concepts]
-            revealed = np.where(mask, gt, base_full)
+            mask = mask & ~abstain_mask        # abstain: never reveal not-visible
+            revealed = np.where(mask, interv_vals, base_full)
             trial_accs.append(top1_acc(model, revealed, labels, device))
         max_curve.append(max(trial_accs))
         mean_curve.append(float(np.mean(trial_accs)))
@@ -292,12 +342,29 @@ def main(args: argparse.Namespace) -> None:
     base_full, baseline_src = build_base_full(args, subset, data_dir, gt.shape[0], device)
     print(f"Starting vector (n_replace=0): {baseline_src}  shape={base_full.shape}\n")
 
+    # ── Visibility policy: per-image annotator certainty over the 22 concepts ──
+    # oracle (default) ignores visibility and is identical to the old behavior.
+    policy = args.invisible_policy
+    interv_vals = gt.copy()
+    abstain_mask = np.zeros(gt.shape, dtype=bool)
+    if policy != "oracle":
+        cert_idx = certainty_indices_for_subset(subset, args.attr_ids_json)
+        certainty = load_test_certainty(data_dir / "test.pkl", cert_idx)   # [N, n_concepts]
+        not_visible = certainty == 1
+        if policy == "zero":
+            interv_vals[not_visible] = 0.0      # repo behavior: reveal not-visible as 0
+        elif policy == "abstain":
+            abstain_mask = not_visible          # paper: never reveal not-visible
+        print(f"not-visible (certainty==1): {not_visible.mean() * 100:.1f}% of "
+              f"{not_visible.shape[0]}×{not_visible.shape[1]} cells")
+    print(f"Visibility policy: {policy}\n")
+
     per_seed = []
     for i, run_dir in enumerate(run_dirs):
         print(f"========== run {i + 1}/{len(run_dirs)}: {run_dir} ==========")
         model, res = load_run(run_dir, device)
         max_curve, mean_curve, base_acc, gt_acc = run_seed(
-            model, gt, base_full, labels, G, args, device)
+            model, gt, base_full, labels, G, args, device, interv_vals, abstain_mask)
         print(f"  [verify] n_replace=0 acc={max_curve[0]:.2f} (start acc={base_acc:.2f})")
         print(f"  [verify] n_replace={n_groups} acc={max_curve[-1]:.2f} "
               f"(GT ceiling={gt_acc:.2f}, train-time test_acc={res.get('test_acc')})\n")
@@ -323,6 +390,7 @@ def main(args: argparse.Namespace) -> None:
             "concept_indices": subset,
             "groups": {k: v for k, v in groups.items()},
             "baseline": baseline_src,
+            "invisible_policy": policy,
             "stage1_ckpt": None if args.no_stage1 else args.stage1_ckpt,
             "binarize_predictions": args.binarize_predictions,
             "mode": "random",
@@ -400,6 +468,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--baseline", choices=["mean", "zero"], default="mean",
                    help="Starting vector under --no_stage1: 'mean' = per-concept "
                         "train mean (marginal prior, RECOMMENDED); 'zero' = absent")
+    p.add_argument("--invisible_policy", choices=["abstain", "zero", "oracle"],
+                   default="oracle",
+                   help="How to treat not-visible concepts (per-image "
+                        "attribute_certainty==1) during the group reveal. "
+                        "oracle=ignore visibility, reveal GT (default, == old behavior); "
+                        "abstain=never reveal not-visible (keep prediction; paper method); "
+                        "zero=reveal not-visible as 0 (repo behavior).")
+    p.add_argument("--attr_ids_json", default=DEFAULT_ATTR_IDS_JSON,
+                   help="selected_attr_ids.json mapping the 112 columns to 0-based "
+                        "312 indices, used to slice attribute_certainty to the subset.")
     p.add_argument("--n_trials", type=int, default=5,
                    help="Random group-selection trials per step (best trial kept)")
     p.add_argument("--data_dir", default="data/class_attr_data_10")

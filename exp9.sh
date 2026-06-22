@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Experiment 9 — Sequential pipeline & interventions on the 22-concept bottleneck.
+# Experiment 9 — Sequential pipeline on the 22-concept bottleneck (TRAIN + EVAL).
 #
-# Re-runs Experiments 1-4 (the full X->C->Y sequential pipeline + group
-# interventions) but with the concept bottleneck RESTRICTED to the same 22
-# interpretable concepts (7 attribute groups) used in Experiment 8:
+# Re-runs Experiments 1-3 (the X->C->Y sequential pipeline) but with the concept
+# bottleneck RESTRICTED to the same 22 interpretable concepts (7 attribute groups)
+# used in Experiment 8:
 #
 #   has_bill_shape    0,1,2,3        has_head_pattern  37,38
 #   has_breast_color  39,40,41,42,43,44   has_bill_length  51,52
@@ -20,32 +20,30 @@
 # targets, Stage-2 head width, cached vectors, eval). Stage 1 is trained ONCE
 # (seed 1) and reused by all Stage-2 heads/seeds via --skip_stage1.
 #
-# Sub-experiments:
+# Sub-experiments (training + eval):
 #   9.1  baseline    small linear (seed 1) + cache predicted 22-d concepts
-#   9.2  scale comp  {small,large} x {linear,ANFIS}, seeds 1-3
-#   9.3  main table  eval_sequential per seed (small pair, large pair)
-#   9.4  intervention group TTI over the 7 groups (n=0 predicted .. n=7 GT)
+#   9.2  scale comp  {small,large} x {linear,ANFIS,DCNFIS}, seeds 1-3
+#   9.3  main table  eval_sequential per seed (linear vs ANFIS vs DCNFIS)
+#
+# The 9.4 interventions (group TTI over the 7 groups + plot_tti) live in
+# tti_exp9.sh, which assumes the heads trained here already exist.
 #
 # Outputs:
 #   outputs/exp9/seed_1_linear/stage1/best_model_1.pth                 (22-output Stage-1)
 #   outputs/exp9/seed_<s>_<tag>/stage2_<tag>/best_model_<s>.pth        (Stage-2 heads + result.json)
 #   outputs/exp9/concept_dataset/{train,val,test}/...                  (cached 22-d concepts)
 #   outputs/exp9/eval_r{1,4}_seed_<s>/sequential_eval.json            (9.3 numbers)
-#   outputs/exp9/tti/<tag>/{results.txt,tti_results.json,tti_curve.png} (9.4 curves)
 #
-# Override via env: SEEDS="1 2 3", RULES_SMALL=, RULES_LARGE=, HIDDEN=, SUBSET=,
-#                   LOG=, N_TRIALS=, SKIP_TTI=1 (train+eval only).
+# Override via env: SEEDS="1 2 3", RULES_SMALL=, RULES_LARGE=, HIDDEN=, SUBSET=, LOG=.
 set -euo pipefail
 
 cd "$(dirname "$0")"   # repo root, so relative data/ paths resolve
 
 SEEDS="${SEEDS:-1 2 3}"
-RULES_SMALL="${RULES_SMALL:-1}"      # small ANFIS: k=1
-RULES_LARGE="${RULES_LARGE:-4}"      # large ANFIS: k=4
+RULES_SMALL="${RULES_SMALL:-1}"      # small ANFIS/DCNFIS: k=1
+RULES_LARGE="${RULES_LARGE:-4}"      # large ANFIS/DCNFIS: k=4
 HIDDEN="${HIDDEN:-512}"              # large linear: 22 -> 512 -> 200
 LOG="${LOG:-outputs/exp9}"
-N_TRIALS="${N_TRIALS:-5}"
-SKIP_TTI="${SKIP_TTI:-0}"
 # The 22 interpretable columns (0-indexed into the 112-vector).
 SUBSET="${SUBSET:-0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101}"
 
@@ -65,18 +63,24 @@ python src/make_concept_dataset.py \
     --concept_indices "$SUBSET" \
     --out_dir "${LOG}/concept_dataset"
 
-# ── 9.2  Scale comparison: {small,large} x {linear,ANFIS}, seeds 1-3 ─────────
+# ── 9.2  Scale comparison: {small,large} x {linear,ANFIS,DCNFIS}, seeds 1-3 ──
 for SEED in $SEEDS; do
   echo "================ Exp 9.2 | seed=${SEED} | Stage-2 heads (reuse Stage-1) ================"
 
-  # small ANFIS (k=1)
+  # small ANFIS (k=1) / large ANFIS (k=4)
   python src/train_sequential.py \
       --classifier anfis --num_rules "$RULES_SMALL" --seed "$SEED" \
       --skip_stage1 --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" --log_dir "$LOG"
-
-  # large ANFIS (k=4)
   python src/train_sequential.py \
       --classifier anfis --num_rules "$RULES_LARGE" --seed "$SEED" \
+      --skip_stage1 --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" --log_dir "$LOG"
+
+  # small DCNFIS (k=1) / large DCNFIS (k=4)
+  python src/train_sequential.py \
+      --classifier dcnfis --num_rules "$RULES_SMALL" --seed "$SEED" \
+      --skip_stage1 --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" --log_dir "$LOG"
+  python src/train_sequential.py \
+      --classifier dcnfis --num_rules "$RULES_LARGE" --seed "$SEED" \
       --skip_stage1 --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" --log_dir "$LOG"
 
   # large linear (22 -> 512 -> 200)
@@ -92,48 +96,28 @@ for SEED in $SEEDS; do
   fi
 done
 
-# ── 9.3  Main results: eval each seed (small pair, large pair) ────────────────
+# ── 9.3  Main results: eval each seed (small trio, large trio) ────────────────
 for SEED in $SEEDS; do
-  echo "================ Exp 9.3 | seed=${SEED} | eval small (linear vs ANFIS k=${RULES_SMALL}) ================"
+  echo "================ Exp 9.3 | seed=${SEED} | eval small (linear/ANFIS/DCNFIS k=${RULES_SMALL}) ================"
   python src/eval_sequential.py \
       --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" \
       --linear_ckpt "${LOG}/seed_${SEED}_linear/stage2_linear/best_model_${SEED}.pth" \
       --anfis_ckpt  "${LOG}/seed_${SEED}_anfis_r${RULES_SMALL}/stage2_anfis_r${RULES_SMALL}/best_model_${SEED}.pth" \
       --num_rules   "$RULES_SMALL" \
+      --dcnfis_ckpt "${LOG}/seed_${SEED}_dcnfis_r${RULES_SMALL}/stage2_dcnfis_r${RULES_SMALL}/best_model_${SEED}.pth" \
+      --dcnfis_num_rules "$RULES_SMALL" \
       --out_dir "${LOG}/eval_r${RULES_SMALL}_seed_${SEED}"
 
-  echo "================ Exp 9.3 | seed=${SEED} | eval large (linear h=${HIDDEN} vs ANFIS k=${RULES_LARGE}) ================"
+  echo "================ Exp 9.3 | seed=${SEED} | eval large (linear h=${HIDDEN} / ANFIS / DCNFIS k=${RULES_LARGE}) ================"
   python src/eval_sequential.py \
       --stage1_ckpt "$STAGE1" --concept_indices "$SUBSET" \
       --linear_ckpt "${LOG}/seed_${SEED}_linear_h${HIDDEN}/stage2_linear_h${HIDDEN}/best_model_${SEED}.pth" \
       --linear_hidden_dim "$HIDDEN" \
       --anfis_ckpt  "${LOG}/seed_${SEED}_anfis_r${RULES_LARGE}/stage2_anfis_r${RULES_LARGE}/best_model_${SEED}.pth" \
       --num_rules   "$RULES_LARGE" \
+      --dcnfis_ckpt "${LOG}/seed_${SEED}_dcnfis_r${RULES_LARGE}/stage2_dcnfis_r${RULES_LARGE}/best_model_${SEED}.pth" \
+      --dcnfis_num_rules "$RULES_LARGE" \
       --out_dir "${LOG}/eval_r${RULES_LARGE}_seed_${SEED}"
 done
 
-# ── 9.4  Intervention: group TTI over the 7 groups (seed-averaged) ────────────
-if [ "$SKIP_TTI" != "1" ]; then
-  # One run_dir per seed (the stage2_<tag>/ dirs hold best_model + result.json).
-  LIN_DIRS=(); ANF_DIRS=()
-  for SEED in $SEEDS; do
-    LIN_DIRS+=("${LOG}/seed_${SEED}_linear_h${HIDDEN}/stage2_linear_h${HIDDEN}")
-    ANF_DIRS+=("${LOG}/seed_${SEED}_anfis_r${RULES_LARGE}/stage2_anfis_r${RULES_LARGE}")
-  done
-
-  echo "================ Exp 9.4 | group TTI | large linear (h=${HIDDEN}) ================"
-  python src/tti_cy_subset.py \
-      --run_dirs "${LIN_DIRS[@]}" \
-      --stage1_ckpt "$STAGE1" \
-      --n_trials "$N_TRIALS" \
-      --out_dir "${LOG}/tti/linear_h${HIDDEN}"
-
-  echo "================ Exp 9.4 | group TTI | large ANFIS (k=${RULES_LARGE}) ================"
-  python src/tti_cy_subset.py \
-      --run_dirs "${ANF_DIRS[@]}" \
-      --stage1_ckpt "$STAGE1" \
-      --n_trials "$N_TRIALS" \
-      --out_dir "${LOG}/tti/anfis_r${RULES_LARGE}"
-fi
-
-echo "================ Exp 9 done -> ${LOG} ================"
+echo "================ Exp 9 train+eval done -> ${LOG}  (run tti_exp9.sh for 9.4) ================"
