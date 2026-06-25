@@ -18,11 +18,31 @@ IMAGE_SIZE = 299  # InceptionV3 expects 299x299
 # Concept-label regimes.  "class" = the original class-level majority-vote labels
 # stored in the pkls (used by Exp 1-4).  "instance_hard" / "instance_soft" use
 # the per-image annotations built by src/build_instance_labels.py (Exp 5).
-CONCEPT_LABEL_SOURCES = ("class", "instance_hard", "instance_soft")
+#
+# "class_cert_soft" / "class_cert_hard" / "class_cert_shuffled" (Exp 10) are
+# NATIVE-SUBSET sources: the loader returns a prebuilt 22-d concept vector (in
+# SUBSET_112 order, keyed by image_id) directly, built by
+# src/build_class_cert_labels.py.  Unlike Exp 9 — which stores the 112-d
+# attribute_label and slices to 22 with --concept_indices — these are already the
+# subset, so n_concepts is 22 and NO column slicing is applied anywhere.
+CLASS_CERT_SOURCES = ("class_cert_soft", "class_cert_hard", "class_cert_shuffled")
+CONCEPT_LABEL_SOURCES = ("class", "instance_hard", "instance_soft") + CLASS_CERT_SOURCES
 DEFAULT_INSTANCE_LABELS_PATH = "data/instance_concepts/instance_labels.pt"
+DEFAULT_CLASS_CERT_LABELS_PATH = "data/class_cert/class_cert_labels.pt"
 
-# Process-wide cache so the instance-label table is read from disk only once.
+# Process-wide caches so each label table is read from disk only once.
 _INSTANCE_LABEL_CACHE: dict[str, dict] = {}
+_CLASS_CERT_CACHE: dict[str, dict] = {}
+
+
+def is_native_subset_source(source: str) -> bool:
+    """True for sources whose loader already returns the 22-d subset vector.
+
+    Native-subset sources (Exp 10's class_cert_*) carry the bottleneck columns
+    natively, so callers must NOT pass --concept_indices and must NOT slice the
+    returned vector; n_concepts is len(class_cert_subset()) (= 22).
+    """
+    return source in CLASS_CERT_SOURCES
 
 
 def _load_instance_labels(path: str | Path, regime: str) -> dict[int, "torch.Tensor"]:
@@ -36,6 +56,39 @@ def _load_instance_labels(path: str | Path, regime: str) -> dict[int, "torch.Ten
     if regime_key not in blob:
         raise KeyError(f"Instance-label file {path} has no '{regime_key}' table")
     return {int(k): torch.tensor(v, dtype=torch.float32) for k, v in blob[regime_key].items()}
+
+
+def _load_class_cert_blob(path: str | Path) -> dict:
+    """Read (and cache) the Exp 10 class-cert label file produced by build_class_cert_labels.py."""
+    key = str(path)
+    if key not in _CLASS_CERT_CACHE:
+        _CLASS_CERT_CACHE[key] = torch.load(path)
+    return _CLASS_CERT_CACHE[key]
+
+
+def load_class_cert_labels(
+    path: str | Path, source: str
+) -> dict[int, "torch.Tensor"]:
+    """Return {image_id: FloatTensor[22]} for a class_cert_* source (Exp 10).
+
+    ``source`` is one of CLASS_CERT_SOURCES; the regime ('soft'/'hard'/'shuffled')
+    selects which of the three prebuilt 22-d tables to return.
+    """
+    blob = _load_class_cert_blob(path)
+    regime_key = source.replace("class_cert_", "")  # class_cert_soft -> soft
+    if regime_key not in blob:
+        raise KeyError(f"Class-cert file {path} has no '{regime_key}' table")
+    return {int(k): torch.tensor(v, dtype=torch.float32) for k, v in blob[regime_key].items()}
+
+
+def class_cert_subset(path: str | Path = DEFAULT_CLASS_CERT_LABELS_PATH) -> list[int]:
+    """The SUBSET_112 columns (0-indexed into the 112-vector) the class_cert tables are built on.
+
+    This is the canonical native bottleneck for Exp 10 (len 22).  Scripts use it
+    to set n_concepts, weight imbalance, and record concept_indices downstream so
+    the group/certainty mapping stays identical to the builder and TTI.
+    """
+    return [int(c) for c in _load_class_cert_blob(path)["subset_112"]]
 
 
 def _resolve_img_path(raw_path: str, image_root: str | Path) -> Path:
@@ -73,6 +126,7 @@ class CUBDataset(Dataset):
         transform: Optional[Callable] = None,
         concept_label_source: str = "class",
         instance_labels_path: str | Path = DEFAULT_INSTANCE_LABELS_PATH,
+        class_cert_labels_path: str | Path = DEFAULT_CLASS_CERT_LABELS_PATH,
     ):
         """
         Args:
@@ -84,10 +138,15 @@ class CUBDataset(Dataset):
                          used (see build_transform()).
             concept_label_source: Which concept targets to return —
                          "class" (original pkl class-level labels, default),
-                         "instance_hard", or "instance_soft" (Exp 5).
+                         "instance_hard"/"instance_soft" (Exp 5, 112-d), or
+                         "class_cert_soft"/"class_cert_hard"/"class_cert_shuffled"
+                         (Exp 10, native 22-d).
             instance_labels_path: Path to the instance-label table produced by
-                         src/build_instance_labels.py (only read when
-                         concept_label_source != "class").
+                         src/build_instance_labels.py (only read for the
+                         instance_* sources).
+            class_cert_labels_path: Path to the class-cert table produced by
+                         src/build_class_cert_labels.py (only read for the
+                         class_cert_* sources).
         """
         if concept_label_source not in CONCEPT_LABEL_SOURCES:
             raise ValueError(
@@ -103,16 +162,26 @@ class CUBDataset(Dataset):
             with open(p, "rb") as f:
                 self.data.extend(pickle.load(f))
 
+        # Both instance_* and class_cert_* sources resolve to a {image_id: vector}
+        # lookup consumed identically by __getitem__; only the source file differs.
         self._instance_labels: Optional[dict] = None
-        if concept_label_source != "class":
+        if concept_label_source in CLASS_CERT_SOURCES:
+            self._instance_labels = load_class_cert_labels(
+                class_cert_labels_path, concept_label_source)
+            _label_src = class_cert_labels_path
+            _rebuild = "build_class_cert_labels.py"
+        elif concept_label_source != "class":
             self._instance_labels = _load_instance_labels(
                 instance_labels_path, concept_label_source)
+            _label_src = instance_labels_path
+            _rebuild = "build_instance_labels.py"
+        if self._instance_labels is not None:
             missing = [int(r["id"]) for r in self.data
                        if int(r["id"]) not in self._instance_labels]
             if missing:
                 raise KeyError(
-                    f"{len(missing)} image ids missing from {instance_labels_path} "
-                    f"(e.g. {missing[:5]}). Rebuild with build_instance_labels.py."
+                    f"{len(missing)} image ids missing from {_label_src} "
+                    f"(e.g. {missing[:5]}). Rebuild with {_rebuild}."
                 )
 
         self.transform = transform if transform is not None else build_transform(self.is_train)
@@ -219,6 +288,7 @@ def load_data(
     drop_last: Optional[bool] = None,
     concept_label_source: str = "class",
     instance_labels_path: str | Path = DEFAULT_INSTANCE_LABELS_PATH,
+    class_cert_labels_path: str | Path = DEFAULT_CLASS_CERT_LABELS_PATH,
 ) -> DataLoader:
     """Build a DataLoader for one or more pkl split files.
 
@@ -241,6 +311,7 @@ def load_data(
         pkl_paths, image_root, transform=transform,
         concept_label_source=concept_label_source,
         instance_labels_path=instance_labels_path,
+        class_cert_labels_path=class_cert_labels_path,
     )
     is_train = dataset.is_train
     loader = DataLoader(

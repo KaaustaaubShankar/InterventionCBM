@@ -552,28 +552,32 @@ done
 
 No new training — pull from the 9.2 checkpoints. Same table shape as Exp 3, plus a row comparing against the full-112 sequential numbers (Exp 3) and the 22-concept GT ceiling (Exp 8) so the effect of the bottleneck and of predicted-vs-GT concepts is visible in one place.
 
-Stage-1 concept accuracy over the 22 subset columns (shared across all rows): _TBD_
+Stage-1 concept accuracy over the 22 subset columns (test, shared across all rows): **96.48%** (train 99.95%, val 99.97%).
 
-| Scale | Model          | Seed | GT Concepts Acc | Pred Concepts Acc | Gap |
-|-------|----------------|------|-----------------|-------------------|-----|
-| Small | Linear         | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Small | Linear         | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Small | Linear         | 3    | _TBD_           | _TBD_             | _TBD_ |
-| Small | ANFIS (k=1)    | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Small | ANFIS (k=1)    | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Small | ANFIS (k=1)    | 3    | _TBD_           | _TBD_             | _TBD_ |
-| Small | DCNFIS (k=1)   | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Small | DCNFIS (k=1)   | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Small | DCNFIS (k=1)   | 3    | _TBD_           | _TBD_             | _TBD_ |
-| Large | Linear (h=512) | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Large | Linear (h=512) | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Large | Linear (h=512) | 3    | _TBD_           | _TBD_             | _TBD_ |
-| Large | ANFIS (k=4)    | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Large | ANFIS (k=4)    | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Large | ANFIS (k=4)    | 3    | _TBD_           | _TBD_             | _TBD_ |
-| Large | DCNFIS (k=4)   | 1    | _TBD_           | _TBD_             | _TBD_ |
-| Large | DCNFIS (k=4)   | 2    | _TBD_           | _TBD_             | _TBD_ |
-| Large | DCNFIS (k=4)   | 3    | _TBD_           | _TBD_             | _TBD_ |
+Gap is reported as GT − pred (positive = headroom recovered by fixing concepts), matching the `gap_pp` field written by `eval_sequential.py`.
+
+| Scale | Model          | Seed | GT Concepts Acc | Pred Concepts Acc | Gap     |
+|-------|----------------|------|-----------------|-------------------|---------|
+| Small | Linear         | 1    | 87.69%          | 66.02%            | +21.68pp |
+| Small | Linear         | 2    | 87.69%          | 66.21%            | +21.49pp |
+| Small | Linear         | 3    | 87.69%          | 66.24%            | +21.45pp |
+| Small | ANFIS (k=1)    | 1    | 86.64%          | 64.89%            | +21.75pp |
+| Small | ANFIS (k=1)    | 2    | 86.66%          | 64.70%            | +21.95pp |
+| Small | ANFIS (k=1)    | 3    | 85.69%          | 64.45%            | +21.25pp |
+| Small | DCNFIS (k=1)   | 1    | 87.69%          | 65.31%            | +22.39pp |
+| Small | DCNFIS (k=1)   | 2    | 87.63%          | 65.48%            | +22.14pp |
+| Small | DCNFIS (k=1)   | 3    | 87.64%          | 65.59%            | +22.06pp |
+| Large | Linear (h=512) | 1    | 87.64%          | 66.48%            | +21.16pp |
+| Large | Linear (h=512) | 2    | 87.68%          | 65.95%            | +21.73pp |
+| Large | Linear (h=512) | 3    | 87.69%          | 66.28%            | +21.42pp |
+| Large | ANFIS (k=4)    | 1    | 87.69%          | 65.69%            | +22.01pp |
+| Large | ANFIS (k=4)    | 2    | 87.66%          | 65.76%            | +21.90pp |
+| Large | ANFIS (k=4)    | 3    | 87.66%          | 65.45%            | +22.21pp |
+| Large | DCNFIS (k=4)   | 1    | 87.71%          | 65.67%            | +22.04pp |
+| Large | DCNFIS (k=4)   | 2    | 87.61%          | 64.52%            | +23.09pp |
+| Large | DCNFIS (k=4)   | 3    | 87.69%          | 65.22%            | +22.47pp |
+
+**Takeaway**: shrinking the conjunctive bottleneck 112 → 22 does **not** close the GT − pred gap — it stays ~21–23pp, essentially unchanged from full-112 Exp 3 (~22–24pp), so the Mixture-of-Experts-CBM "too many concepts" hypothesis (Exp 8) does not explain the sequential gap. The 22-concept GT ceiling is now only ~85–88% (vs near-100% on class-level concepts in Exp 3) because each instance no longer shares one class concept vector, and predicted-concept accuracy lands ~64–66% across all heads. Linear ≈ DCNFIS > ANFIS on predicted concepts, with all three within ~1.5pp; no head family meaningfully separates at this bottleneck width.
 
 ### 9.4 — Intervention protocol (= Exp 4, 22 concepts)
 
@@ -620,3 +624,270 @@ python src/tti_cy_subset.py \
 python src/plot_tti.py --tti_dir outputs/exp9/tti --out_dir outputs/exp9/plots
 ```
 
+### 9.4 Results
+
+Group-reveal curves, seed-averaged (mean over seeds 1–3 of the per-step max-over-trials accuracy). `n` = number of the 7 groups revealed: `n=0` is the genuine predicted-concept accuracy, `n=7` is the 22-concept GT ceiling. Std across seeds is small (≤0.5pp) except where noted.
+
+**Oracle** (ignore visibility — optimistic upper bound, the default):
+
+| Head              | n=0   | n=1   | n=2   | n=3   | n=4   | n=5   | n=6   | n=7   |
+|-------------------|-------|-------|-------|-------|-------|-------|-------|-------|
+| Small Linear      | 66.15 | 68.83 | 71.35 | 74.46 | 77.53 | 81.09 | 84.40 | 87.69 |
+| Small ANFIS (k=1) | 64.68 | 67.20 | 69.78 | 72.75 | 75.97 | 79.55 | 82.90 | 86.33 |
+| Small DCNFIS (k=1)| 65.46 | 67.67 | 70.12 | 72.98 | 76.23 | 79.78 | 83.64 | 87.65 |
+| Large Linear h512 | 66.24 | 68.79 | 71.17 | 74.26 | 77.59 | 81.05 | 84.26 | 87.67 |
+| Large ANFIS (k=4) | 65.63 | 68.18 | 70.56 | 73.77 | 77.12 | 80.61 | 84.21 | 87.67 |
+| Large DCNFIS (k=4)| 65.14 | 67.41 | 69.92 | 72.88 | 76.21 | 79.45 | 83.71 | 87.67 |
+
+**Abstain** (never reveal not-visible concepts — paper method; curves plateau below the oracle ceiling because invisible groups keep the model's prediction):
+
+| Head              | n=0   | n=1   | n=2   | n=3   | n=4   | n=5   | n=6   | n=7   |
+|-------------------|-------|-------|-------|-------|-------|-------|-------|-------|
+| Small Linear      | 66.15 | 68.46 | 70.69 | 73.14 | 75.88 | 78.76 | 81.47 | 84.31 |
+| Small ANFIS (k=1) | 64.68 | 66.86 | 69.16 | 71.51 | 74.25 | 77.14 | 80.00 | 82.95 |
+| Small DCNFIS (k=1)| 65.46 | 67.43 | 69.51 | 71.87 | 74.58 | 77.38 | 80.59 | 83.75 |
+| Large Linear h512 | 66.24 | 68.46 | 70.54 | 72.95 | 75.81 | 78.58 | 81.25 | 84.24 |
+| Large ANFIS (k=4) | 65.63 | 67.86 | 69.91 | 72.56 | 75.39 | 78.03 | 81.07 | 84.08 |
+| Large DCNFIS (k=4)| 65.14 | 67.09 | 69.26 | 71.68 | 74.35 | 77.00 | 80.34 | 83.68 |
+
+**Zero** (reveal not-visible concepts as 0 — repo behavior; interventions barely help and DCNFIS even regresses, because forcing invisible groups to 0 injects wrong concepts):
+
+| Head              | n=0   | n=1   | n=2   | n=3   | n=4   | n=5   | n=6   | n=7   |
+|-------------------|-------|-------|-------|-------|-------|-------|-------|-------|
+| Small Linear      | 66.15 | 66.73 | 67.43 | 67.90 | 68.90 | 70.07 | 70.76 | 71.64 |
+| Small ANFIS (k=1) | 64.68 | 65.10 | 65.75 | 66.24 | 67.09 | 68.16 | 68.88 | 69.75 |
+| Small DCNFIS (k=1)| 65.46 | 64.65 | 63.99 | 64.00 | 63.73 | 63.83 | 64.38 | 64.64 |
+| Large Linear h512 | 66.24 | 66.42 | 66.45 | 67.02 | 67.49 | 67.94 | 68.34 | 68.96 |
+| Large ANFIS (k=4) | 65.63 | 65.94 | 66.24 | 66.76 | 67.66 | 68.38 | 69.19 | 70.27 |
+| Large DCNFIS (k=4)| 65.14 | 64.56 | 64.14 | 64.39 | 64.45 | 64.75 | 65.40 | 66.01 |
+
+**Takeaways**:
+- Interventions are monotone and effective under **oracle**: every head climbs from ~65% to its ~86–88% GT ceiling over 7 group reveals (~3pp per group). All six heads track within ~1.5pp; Linear and DCNFIS lead, ANFIS (k=1) trails slightly.
+- The **abstain → oracle** gap is the visibility tax: with only 7 groups, ~84% (abstain) vs ~88% (oracle) at full reveal — invisible groups that can't be corrected cap the achievable accuracy ~3–4pp below the GT ceiling.
+- **Zero** is the failure mode: revealing not-visible concepts as 0 helps barely (Linear/ANFIS gain ~3–5pp over 7 reveals) and *hurts* the fuzzy heads (DCNFIS drops below its n=0 baseline), confirming the invisible-concept handling — not the head family — dominates intervention behavior at this bottleneck width.
+- Shrinking to 22 concepts did not make group intervention more efficient per user action than the full-112 Exp 4 setting; the per-group gains are bounded by the modest 22-concept GT ceiling (~88%) rather than by head capacity.
+
+
+## Experiment 10: Annotation-Uncertainty Concepts — Does Graded Supervision Separate ANFIS from Linear?
+
+### Motivation
+
+At a 22-concept **class-level** bottleneck every image of a species receives the
+**identical** binary concept vector (`attribute_label` is a per-class majority
+vote). So the C→Y map is effectively a 200-row lookup table, and an ANFIS's fuzzy
+firing strengths are constant within a class — there is nothing for the
+nonlinearity to bite on. This is why Exp 9 finds linear ≈ ANFIS ≈ DCNFIS within
+~1.5pp: with first-order consequents (`wx + b`) and degenerate within-class
+inputs, the head family cannot matter.
+
+The one field in the pkls that **varies per image within a class** is
+`attribute_certainty` (312-long annotator certainty: 1 = not visible, 2 =
+guessing, 3 = probably, 4 = definitely). Modulating the constant class binary by
+this per-image certainty injects genuine instance-level variation into otherwise
+identical vectors, and places inputs in the *interior* of [0, 1] where Gaussian
+membership functions are most discriminative. **Hypothesis**: graded,
+uncertainty-aware concepts give the fuzzy heads (ANFIS / DCNFIS) a handle that a
+linear head cannot exploit, so an ANFIS *trained on uncertainty* should respond
+to human interventions more efficiently — a **steeper TTI curve** (higher
+accuracy gained per group revealed) — than the linear head.
+
+The "constant inputs" degeneracy is strictly true only in the **GT/independent
+setting (Exp 8)**: in the sequential setting (Exp 9) Stage-1 already emits soft
+sigmoid probabilities that vary per image, and ANFIS still tied linear. So Exp 10
+runs **both** settings — the ceiling probe is the clean test of the mechanism, the
+sequential pipeline is the realistic test of whether *human* certainty adds signal
+beyond the model's own predicted confidence.
+
+### Concept subset (identical to Exp 8 / Exp 9 — 22 concepts, 7 groups)
+
+```bash
+SUBSET="0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101"
+```
+
+| Group | Name             | # concepts | Subset positions | Orig 112 positions |
+|-------|------------------|-----------|------------------|--------------------|
+| 1 | has_bill_shape    | 4 | 0–3   | 0,1,2,3 |
+| 2 | has_head_pattern  | 2 | 4–5   | 37,38 |
+| 3 | has_breast_color  | 6 | 6–11  | 39–44 |
+| 4 | has_bill_length   | 2 | 12–13 | 51,52 |
+| 5 | has_wing_shape    | 2 | 14–15 | 76,77 |
+| 6 | has_tail_pattern  | 3 | 16–18 | 86,87,88 |
+| 7 | has_bill_color    | 3 | 19–21 | 99,100,101 |
+
+### Certainty → soft concept mapping
+
+For each (image, concept), take the **class binary** `b ∈ {0,1}` and the
+**per-image certainty** `c ∈ {1,2,3,4}` (312-certainty sliced to the 22 columns via
+`selected_attr_ids.json`) and produce a soft target in [0, 1]:
+
+| Certainty | Meaning      | b = 1 → | b = 0 → |
+|-----------|--------------|---------|---------|
+| 4 | definitely  | 1.0 | 0.0 |
+| 3 | probably    | 0.7 | 0.3 |
+| 2 | guessing    | 0.5 | 0.5 |
+| 1 | not visible | **keep hard class value** (1.0 / 0.0) | **keep hard class value** |
+
+Guessing collapses to fully uncertain (0.5) by design; not-visible keeps the hard
+class value (no softening, consistent with how the class labels were built).
+Thresholding any soft target at 0.5 recovers the hard class binary, so concept
+accuracy is always scored against the **hard class binary** for comparability with
+Exp 9 (96.48% Stage-1 ceiling).
+
+**Native 22-d labels (no `--concept_indices`).** Unlike Exp 9 — which stores the
+112-d `attribute_label` and slices it to 22 with `--concept_indices "$SUBSET"` at
+every stage — Exp 10's builder writes the concepts **natively at 22-d** in
+`SUBSET` order. It emits three 22-d tables keyed by `image_id`: `soft` (the
+certainty-modulated values), `hard` (the plain class binary sliced to the 22
+columns, used for scoring and TTI reveal), and `shuffled` (the leakage control).
+Because the source is already the subset, **`--concept_indices` is dropped
+everywhere in Exp 10**; Stage-1 builds a 22-output head from the returned vector
+length, and Exp 9.4's `tti_cy_subset.py` already auto-detects a native-22 Stage-1.
+The only cross-frame dependency is the 312→22 certainty slice
+(`selected_attr_ids[SUBSET]`), shared by the builder and the TTI visibility step,
+so it is defined once (in `src/check_cert_entropy.py`: `soft_value`, `SUBSET_112`,
+and the `selected_attr_ids[SUBSET]` mapping).
+
+### Step 0 — Within-class certainty pre-check (go / no-go)
+
+The entire premise is that certainty **varies within a class** for these 22
+concepts. If, after slicing the 312-certainty to the 22 columns, certainty is
+nearly constant within each species, the modulated vectors collapse back to
+near-identical-per-class and the mechanism is dead on arrival. Before any
+training, compute a cheap descriptive diagnostic on the train split:
+
+- Per concept × class: the distribution / entropy of the 22-sliced certainty.
+- Fraction of (class, concept) cells whose certainty is effectively constant
+  (e.g. >95% of images share one certainty level).
+- Mean within-class certainty entropy, and how many of the 22 concepts carry
+  meaningful per-image variation.
+
+**Go** if a non-trivial share of concepts vary within class; **no-go** (or expect
+a null result) if certainty is essentially constant per species. This runs in
+seconds and gates the expensive training.
+
+```bash
+python src/check_cert_entropy.py --split train
+python src/check_cert_entropy.py --split test     # the split interventions run on
+# → outputs/exp10/cert_precheck{,_test}.json
+```
+
+**Result (already run): GO.** Within-class soft-value std = **0.1618** on both
+train and test; within-class certainty entropy ≈ **1.37 bits** (of 2.0 max);
+**22/22** concepts vary; the modulation moves **~36%** of all image-concept cells
+off the hard class binary; only ~0.1–0.2% of (class, concept) cells are constant.
+Certainty composition: ~53% definitely, ~30% probably, ~7% guessing, ~10%
+not-visible. The "constant inputs within a class" degeneracy is genuinely broken
+for these 22 concepts — the mechanism has fuel.
+
+### 10.1 — GT-ceiling probe (= Exp 8 analog, uncertainty inputs)
+
+Train all C→Y **heads** (linear / ANFIS / DCNFIS, small k=1 and large k=4; linear
+small 22→200 and large 22→512→200) directly on the **certainty-modulated** 22-d
+class concepts — **no Stage-1 backbone**. Inputs and targets both use the soft
+mapping above, available per-image at train and test. Baseline = the hard-concept
+Exp 8 numbers.
+
+**Metrics**: val / test label accuracy per head; the **ANFIS − linear** and
+**DCNFIS − linear** gaps; whether the 22-concept ceiling rises above the ~88%
+hard-concept ceiling (Exp 9).
+
+```bash
+# one-time: build native 22-d class-level certainty-modulated concepts
+# (soft + hard + shuffled control), in SUBSET order, keyed by image_id
+python src/build_class_cert_labels.py        # → data/class_cert/class_cert_labels.pt
+#   {"soft":{id:[22]}, "hard":{id:[22]}, "shuffled":{id:[22]}, "subset_112":[...], "cert_cols_312":[...]}
+
+# independent C→Y ceiling on soft-certainty inputs (mirrors exp8.sh; no --concept_indices)
+bash exp10_ceiling.sh
+#   overrides: SEED=1 RULES_SMALL=1 RULES_LARGE=4 HEADS="linear anfis dcnfis"
+#              CONCEPT_SOURCE=class_cert_soft
+# → outputs/exp10/ceiling/summary.json
+```
+
+### 10.2 — Sequential pipeline (= Exp 9 analog, soft Stage-1 targets)
+
+Certainty enters as **soft Stage-1 targets**: retrain the 22-output InceptionV3
+Stage-1 to regress the certainty-modulated soft concepts (BCE-with-logits on soft
+targets — the Exp 5 "soft" mechanism, no loss change), then train all 6 Stage-2
+heads sequentially on the predicted concepts. Everything else matches Exp 9.
+
+```bash
+LOG=outputs/exp10/seq   # native 22-d source → no --concept_indices anywhere
+
+# Stage 1 (X→C, 22-output, soft certainty targets) + Stage 2 linear (C→Y)
+python src/train_sequential.py \
+    --concept_label_source class_cert_soft \
+    --classifier linear --seed 1 --log_dir $LOG
+STAGE1=$LOG/seed_1_linear/stage1/best_model_1.pth
+
+# Stage 2: ANFIS + DCNFIS, small (k=1) and large (k=4), seeds 1-3, reusing the soft Stage-1
+for SEED in 1 2 3; do
+  for K in 1 4; do
+    python src/train_sequential.py --classifier anfis  --num_rules $K --seed $SEED \
+        --skip_stage1 --stage1_ckpt $STAGE1 --log_dir $LOG
+    python src/train_sequential.py --classifier dcnfis --num_rules $K --seed $SEED \
+        --skip_stage1 --stage1_ckpt $STAGE1 --log_dir $LOG
+  done
+  [ "$SEED" != "1" ] && python src/train_sequential.py --classifier linear --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --log_dir $LOG
+  python src/train_sequential.py --classifier linear --hidden_dim 512 --seed $SEED \
+      --skip_stage1 --stage1_ckpt $STAGE1 --log_dir $LOG
+done
+
+# Cache predicted concepts + eval, scored vs the native 22-d hard class binary
+python src/make_concept_dataset.py --stage1_ckpt $STAGE1 \
+    --concept_label_source class_cert_hard \
+    --out_dir $LOG/concept_dataset
+# eval_sequential.py per seed, small trio then large trio (as in Exp 9.2),
+#   --concept_label_source class_cert_hard
+```
+
+### 10.3 — Shuffled-certainty control
+
+Rules out that gains come merely from soft inputs carrying more bits than 0/1.
+Rebuild the soft concepts with each image's 22-certainty vector **randomly
+permuted across images** (same marginal distribution of soft values, no per-image
+meaning), then retrain each head (ceiling probe is enough; one extra run per
+head). If the soft-modulation gain appears with **real** certainty but vanishes
+with **shuffled**, the per-image signal is genuine; if both gain equally, the
+effect is just added input entropy.
+
+```bash
+CONCEPT_SOURCE=class_cert_shuffled bash exp10_ceiling.sh   # → outputs/exp10/ceiling_shuffled/
+```
+
+### 10.4 — Intervention protocol (= Exp 9.4, uncertainty-trained heads)
+
+Same 7-group reveal sweep as Exp 9.4 (`tti_cy_subset.py`, n = 0…7 groups revealed,
+n_trials random orderings, max over trials, seeds 1–3, mean ± std). **On reveal,
+the group is set to its hard GT binary** (one concept → 1, rest → 0) — the
+standard human correction — *not* the soft value. The heads under test are the
+**uncertainty-trained** Exp 10.2 heads; the n=0 vector comes from the soft Stage-1.
+Run all three visibility policies (abstain / zero / oracle) as in Exp 9.4.
+
+**Primary success criterion**: the ANFIS (and DCNFIS) TTI curve has a **higher
+rate of change** — more accuracy recovered per group revealed — than the linear
+head, *because* it was trained on uncertainty. Report per-head TTI slope (e.g.
+mean accuracy gain per group, or a fitted slope over n = 0…7) under oracle, and
+compare directly against the Exp 9.4 (hard-trained) slopes: the claim is that
+uncertainty training **steepens** the fuzzy heads' intervention response relative
+to both linear and to their own Exp 9 baseline.
+
+```bash
+bash tti_exp10.sh
+#   overrides: POLICIES="abstain zero oracle" SEEDS="1 2 3" N_TRIALS=5
+#              STAGE1=outputs/exp10/seq/seed_1_linear/stage1/best_model_1.pth
+# → outputs/exp10/tti/<policy>/<run_prefix>_seed<seed>/  then plot_tti overlays + slope table
+python src/plot_tti.py --tti_dir outputs/exp10/tti --out_dir outputs/exp10/plots
+```
+
+### Success criteria (write down before running)
+
+1. **Mechanism (ceiling, 10.1)**: ANFIS − linear and DCNFIS − linear gaps **widen**
+   vs Exp 8, and/or the 22-concept ceiling **rises above ~88%**.
+2. **Interventions (10.4)**: ANFIS / DCNFIS TTI **slope** exceeds the linear slope
+   and exceeds their own Exp 9.4 hard-trained slope. *This is the headline.*
+3. **Control (10.3)**: the 10.1 gain survives real certainty but not shuffled.
+4. **Honest null**: if all heads gain equally (and the shuffled control matches
+   real), the conclusion is that graded uncertainty adds linearly-usable signal
+   only — consistent with Exp 9, and still a clean result.

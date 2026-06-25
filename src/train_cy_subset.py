@@ -60,10 +60,14 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-# model.py lives alongside this script in src/.
+# model.py / data.py live alongside this script in src/.
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier  # noqa: E402
+from data import (  # noqa: E402
+    CLASS_CERT_SOURCES, DEFAULT_CLASS_CERT_LABELS_PATH,
+    is_native_subset_source, class_cert_subset, load_class_cert_labels,
+)
 
 N_CONCEPTS_FULL = 112
 N_CLASSES = 200
@@ -158,6 +162,34 @@ def load_class_concept_split(
     return torch.stack(concepts), torch.tensor(labels, dtype=torch.long)
 
 
+def load_class_cert_concept_split(
+    pkl_path: Path,
+    source: str,
+    class_cert_labels_path: str | Path,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return (concepts [N, 22], labels [N]) for one split (Exp 10).
+
+    Concepts are the prebuilt NATIVE 22-d class_cert vectors (soft / hard /
+    shuffled, per ``source``) joined to each pkl record by image_id; the class
+    label comes from the same record.  No 112->subset slicing — the source is
+    already the subset (in SUBSET_112 order).
+    """
+    table = load_class_cert_labels(class_cert_labels_path, source)
+    with open(pkl_path, "rb") as f:
+        records = pickle.load(f)
+
+    concepts, labels = [], []
+    for rec in records:
+        iid = int(rec["id"])
+        if iid not in table:
+            raise KeyError(f"image id {iid} missing from {class_cert_labels_path} "
+                           "— rebuild with build_class_cert_labels.py")
+        concepts.append(table[iid])
+        labels.append(int(rec["class_label"]))
+
+    return torch.stack(concepts), torch.tensor(labels, dtype=torch.long)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Model factory
 # ─────────────────────────────────────────────────────────────────────────────
@@ -208,18 +240,31 @@ def main(args: argparse.Namespace) -> None:
     set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    subset = parse_concept_indices(args.concept_indices)
+    native = is_native_subset_source(args.concept_label_source)
+    data_dir = Path(args.data_dir)
+
+    if native:
+        # Exp 10: native 22-d certainty-modulated concepts (target = class label).
+        if args.concept_indices is not None and args.concept_indices.strip():
+            raise SystemExit(
+                "--concept_indices must NOT be set with a class_cert_* source "
+                "(the source is already the 22-d subset).")
+        subset = class_cert_subset(args.class_cert_labels_path)
+        src = args.concept_label_source
+        ccp = args.class_cert_labels_path
+        tr_c, tr_y = load_class_cert_concept_split(data_dir / "train.pkl", src, ccp)
+        va_c, va_y = load_class_cert_concept_split(data_dir / "val.pkl",   src, ccp)
+        te_c, te_y = load_class_cert_concept_split(data_dir / "test.pkl",  src, ccp)
+    else:
+        subset = parse_concept_indices(args.concept_indices)
+        tr_c, tr_y = load_class_concept_split(data_dir / "train.pkl", subset)
+        va_c, va_y = load_class_concept_split(data_dir / "val.pkl",   subset)
+        te_c, te_y = load_class_concept_split(data_dir / "test.pkl",  subset)
     num_concepts = len(subset)
 
     tag = classifier_tag(args)
     out_dir = Path(args.out_dir) / f"seed_{args.seed}_{tag}"
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    data_dir = Path(args.data_dir)
-
-    tr_c, tr_y = load_class_concept_split(data_dir / "train.pkl", subset)
-    va_c, va_y = load_class_concept_split(data_dir / "val.pkl",   subset)
-    te_c, te_y = load_class_concept_split(data_dir / "test.pkl",  subset)
 
     train_loader = DataLoader(TensorDataset(tr_c, tr_y), batch_size=args.batch_size,
                               shuffle=True, drop_last=True)
@@ -237,7 +282,8 @@ def main(args: argparse.Namespace) -> None:
                                                 gamma=LR_DECAY_SIZE)
     stop_ep = stop_epoch_for(args.lr, args.scheduler_step)
 
-    print(f"\n=== Exp 8 | class concepts | {tag} | {n_params:,} params ===")
+    exp_no = 10 if native else 8
+    print(f"\n=== Exp {exp_no} | {args.concept_label_source} concepts | {tag} | {n_params:,} params ===")
     print(f"   concept subset: {num_concepts}/{N_CONCEPTS_FULL} cols from "
           f"{len(CONCEPT_GROUPS)} groups -> {subset}")
     print(f"   train={len(tr_y)}  val={len(va_y)}  test={len(te_y)}  device={device}")
@@ -290,8 +336,9 @@ def main(args: argparse.Namespace) -> None:
           f"TEST acc={te['acc']:.2f}%")
 
     result = {
-        "experiment": 8,
-        "concept_source": "class_attribute_label",
+        "experiment": exp_no,
+        "concept_source": args.concept_label_source if native else "class_attribute_label",
+        "concept_label_source": args.concept_label_source,
         "classifier": args.classifier,
         "tag": tag,
         "num_rules": args.num_rules if args.classifier != "linear" else None,
@@ -323,7 +370,15 @@ def parse_args() -> argparse.Namespace:
                    help="Linear MLP hidden size (0 = plain linear num_concepts->200)")
     p.add_argument("--concept_indices", default=None,
                    help="Comma-separated 0-indexed columns into the 112-vector. "
-                        "Default = the 7 Exp-8 attribute groups (22 concepts).")
+                        "Default = the 7 Exp-8 attribute groups (22 concepts). "
+                        "Must be unset for the class_cert_* sources (already 22-d).")
+    p.add_argument("--concept_label_source", default="class",
+                   choices=["class", "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
+                   help="Concept inputs: class-level binary GT sliced to the subset "
+                        "(Exp 8, default) or native 22-d certainty-modulated concepts "
+                        "(Exp 10 class_cert_*). Target is always the class label.")
+    p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
+                   help="Path to the Exp 10 class_cert label table.")
     p.add_argument("--data_dir", default="data/class_attr_data_10")
     p.add_argument("--out_dir", default="outputs/experiment_8")
     p.add_argument("--lr", type=float, default=0.001)

@@ -58,8 +58,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from data import (
-    N_CLASSES, N_CONCEPTS,
+    N_CLASSES, N_CONCEPTS, CLASS_CERT_SOURCES, DEFAULT_CLASS_CERT_LABELS_PATH,
     build_transform, find_class_imbalance, load_data, parse_concept_indices,
+    is_native_subset_source, class_cert_subset,
 )
 
 # Inference always uses the eval transform regardless of split name.
@@ -181,7 +182,11 @@ def train_stage1(args: argparse.Namespace, device: torch.device,
     log_dir = Path(args.log_dir) / "stage1"
     log_dir.mkdir(parents=True, exist_ok=True)
     num_concepts = len(subset)
-    col_idx = torch.tensor(subset, dtype=torch.long, device=device)
+    # Native-subset sources (Exp 10 class_cert_*) return the 22-d vector already,
+    # so there is NO 112->subset column slicing (col_idx=None); the head width is
+    # still len(subset)=22 and imbalance is weighted on the same subset columns.
+    native = is_native_subset_source(args.concept_label_source)
+    col_idx = None if native else torch.tensor(subset, dtype=torch.long, device=device)
 
     data_dir   = Path(args.data_dir)
     image_root = Path(args.image_root)
@@ -197,14 +202,15 @@ def train_stage1(args: argparse.Namespace, device: torch.device,
         split_desc = "train → val  (dev mode)"
 
     cls_src = args.concept_label_source
+    ccp = args.class_cert_labels_path
     train_loader      = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers,
-                                  concept_label_source=cls_src)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
     train_eval_loader = load_data(train_pkls, image_root, args.batch_size,
                                   transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
-                                  concept_label_source=cls_src)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
     val_loader        = load_data(eval_pkls,  image_root, args.batch_size,
                                   transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
-                                  concept_label_source=cls_src)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
     imbalance       = [imbalance[i] for i in subset]          # restrict to the bottleneck
@@ -497,9 +503,16 @@ def train_stage2(
     # tti_cy_subset.py) can rebuild it from this dir alone.  Same schema as the
     # Exp-8 heads, with concept_indices recording the bottleneck subset.
     n_params = sum(p.numel() for p in model.parameters())
+    if is_native_subset_source(args.concept_label_source):
+        experiment = 10
+    elif num_concepts != N_CONCEPTS:
+        experiment = 9
+    else:
+        experiment = 1
     result = {
-        "experiment": 9 if num_concepts != N_CONCEPTS else 1,
+        "experiment": experiment,
         "concept_source": "predicted",
+        "concept_label_source": args.concept_label_source,
         "classifier": args.classifier,
         "tag": classifier_tag,
         "num_rules": args.num_rules if args.classifier != "linear" else None,
@@ -532,8 +545,18 @@ def main(args: argparse.Namespace) -> None:
     with open(log_dir / "args.json", "w") as f:
         json.dump(vars(args), f, indent=2)
 
-    # Concept bottleneck subset (Exp 9); empty/None → all 112 columns.
-    subset = parse_concept_indices(args.concept_indices)
+    # Concept bottleneck subset.  Exp 9: --concept_indices selects 22 of the 112
+    # columns (sliced at every stage).  Exp 10: a native class_cert_* source is
+    # already the 22-d subset, so --concept_indices is dropped and the subset is
+    # read from the label file (SUBSET_112) for imbalance + recorded metadata.
+    if is_native_subset_source(args.concept_label_source):
+        if args.concept_indices.strip():
+            raise SystemExit(
+                "--concept_indices must NOT be set with a class_cert_* source "
+                "(the source is already the 22-d subset).")
+        subset = class_cert_subset(args.class_cert_labels_path)
+    else:
+        subset = parse_concept_indices(args.concept_indices)
 
     # ── Stage 1 ───────────────────────────────────────────────────────────
     if args.skip_stage1:
@@ -570,10 +593,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--s1_lr",           type=float, default=0.01)
     p.add_argument("--s1_weight_decay", type=float, default=0.00004)
     # Exp 5: train the concept predictor on instance-level concept targets.
+    # Exp 10: class_cert_* sources are native 22-d (soft certainty / hard / shuffled).
     p.add_argument("--concept_label_source", default="class",
-                   choices=["class", "instance_hard", "instance_soft"],
-                   help="Stage-1 concept targets: class-level (default) or "
-                        "per-image instance labels (Exp 5).")
+                   choices=["class", "instance_hard", "instance_soft",
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
+                   help="Stage-1 concept targets: class-level (default), per-image "
+                        "instance labels (Exp 5), or native 22-d certainty-modulated "
+                        "concepts (Exp 10 class_cert_*; no --concept_indices).")
+    p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
+                   help="Path to the class_cert label table (Exp 10), built by "
+                        "src/build_class_cert_labels.py.")
     # Exp 6: freeze the InceptionV3 backbone and train only the concept head(s).
     p.add_argument("--freeze_backbone", action="store_true",
                    help="Freeze the InceptionV3 backbone in stage 1 and train "

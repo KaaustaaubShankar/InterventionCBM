@@ -36,7 +36,11 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from data import N_CONCEPTS, build_transform, load_data, parse_concept_indices
+from data import (
+    N_CONCEPTS, DEFAULT_CLASS_CERT_LABELS_PATH,
+    build_transform, load_data, parse_concept_indices,
+    is_native_subset_source, class_cert_subset,
+)
 from model import ConceptPredictor
 
 # Always use the eval (center-crop) transform for inference, regardless of split.
@@ -103,9 +107,19 @@ def main(args: argparse.Namespace) -> None:
     if not ckpt_path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
 
-    subset       = parse_concept_indices(args.concept_indices)
+    # Native-subset sources (Exp 10 class_cert_*) return the 22-d GT vector
+    # already, so the cached GT is NOT sliced (col_idx=None); the subset is read
+    # from the label file only to size the predictor head and record metadata.
+    native = is_native_subset_source(args.concept_label_source)
+    if native:
+        if args.concept_indices.strip():
+            raise SystemExit(
+                "--concept_indices must NOT be set with a class_cert_* source.")
+        subset = class_cert_subset(args.class_cert_labels_path)
+    else:
+        subset = parse_concept_indices(args.concept_indices)
     num_concepts = len(subset)
-    col_idx      = torch.tensor(subset, dtype=torch.long)
+    col_idx      = None if native else torch.tensor(subset, dtype=torch.long)
 
     model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(ckpt_path, map_location=device))
@@ -143,6 +157,7 @@ def main(args: argparse.Namespace) -> None:
             shuffle=False,      # deterministic order
             drop_last=False,    # keep every sample (load_data would else drop the train split's last batch)
             concept_label_source=args.concept_label_source,
+            class_cert_labels_path=args.class_cert_labels_path,
         )
 
         tensors = run_inference(model, loader, device, col_idx)
@@ -200,9 +215,12 @@ def parse_args() -> argparse.Namespace:
                    choices=["train", "val", "test"],
                    help="Which splits to process (default: all three)")
     p.add_argument("--concept_label_source", default="class",
-                   choices=["class", "instance_hard", "instance_soft"],
+                   choices=["class", "instance_hard", "instance_soft",
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
                    help="Which GT concept labels to cache (Exp 5 evaluates "
-                        "against instance_hard regardless of training regime).")
+                        "against instance_hard; Exp 10 against class_cert_hard).")
+    p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
+                   help="Path to the Exp 10 class_cert label table.")
     p.add_argument("--concept_indices", default="",
                    help="Comma-separated 0-indexed columns into the 112-vector "
                         "matching the Stage-1 bottleneck (Exp 9: the 22 cols). "
