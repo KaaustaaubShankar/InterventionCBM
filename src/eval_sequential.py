@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier, ConceptPredictor
 from data  import (
     N_CLASSES, N_CONCEPTS, CLASS_CERT_SOURCES, DEFAULT_CLASS_CERT_LABELS_PATH,
+    DEFAULT_CLASS_CERT_112_LABELS_PATH,
     load_data, parse_concept_indices, is_native_subset_source, class_cert_subset,
     load_class_cert_labels,
 )
@@ -48,6 +49,7 @@ def load_gt(
     concept_label_source: str = "class",
     instance_labels_path: str | Path = "data/instance_concepts/instance_labels.pt",
     class_cert_labels_path: str | Path = DEFAULT_CLASS_CERT_LABELS_PATH,
+    class_cert_112_labels_path: str | Path = DEFAULT_CLASS_CERT_112_LABELS_PATH,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Load GT concepts + class labels in pkl order.
 
@@ -56,10 +58,14 @@ def load_gt(
     concept accuracy is scored against "instance_hard"; for Exp 10 against
     "class_cert_hard".
     """
+    from data import CLASS_CERT_112_SOURCES, load_class_cert_112_labels
     table = None
     if concept_label_source in CLASS_CERT_SOURCES:
         table = {int(k): v for k, v in
                  load_class_cert_labels(class_cert_labels_path, concept_label_source).items()}
+    elif concept_label_source in CLASS_CERT_112_SOURCES:
+        table = {int(k): v for k, v in
+                 load_class_cert_112_labels(class_cert_112_labels_path, concept_label_source).items()}
     elif concept_label_source != "class":
         regime = concept_label_source.replace("instance_", "")
         blob = torch.load(instance_labels_path)
@@ -199,7 +205,8 @@ def main(args: argparse.Namespace) -> None:
     print(f"Loading ground-truth test concepts (source={args.concept_label_source})…")
     gt_concepts, gt_labels = load_gt(
         [data_dir / "test.pkl"], args.concept_label_source,
-        class_cert_labels_path=args.class_cert_labels_path)
+        class_cert_labels_path=args.class_cert_labels_path,
+        class_cert_112_labels_path=args.class_cert_112_labels_path)
     if not native:
         gt_concepts = gt_concepts.index_select(1, col_idx)   # restrict to the bottleneck subset
     N = gt_concepts.shape[0]
@@ -356,11 +363,15 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--image_root",   default="data/CUB_200_2011")
     p.add_argument("--concept_label_source", default="class",
                    choices=["class", "instance_hard", "instance_soft",
-                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled",
+                            "class_cert_soft_112", "class_cert_hard_112", "class_cert_shuffled_112"],
                    help="GT concept labels for concept-accuracy scoring "
-                        "(Exp 5: instance_hard; Exp 10: class_cert_hard).")
+                        "(Exp 5: instance_hard; Exp 10: class_cert_hard; "
+                        "Exp 11: class_cert_hard_112).")
     p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
                    help="Path to the Exp 10 class_cert label table.")
+    p.add_argument("--class_cert_112_labels_path", default=DEFAULT_CLASS_CERT_112_LABELS_PATH,
+                   help="Path to the Exp 11 112-d class_cert label table.")
     p.add_argument("--concept_indices", default="",
                    help="Comma-separated 0-indexed columns into the 112-vector "
                         "matching the Stage-1/Stage-2 bottleneck (Exp 9: the 22 "

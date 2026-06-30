@@ -75,7 +75,7 @@ run_tti "small_dcnfis_r${RULES_SMALL}" \
 # ── large heads ───────────────────────────────────────────────────────────────
 run_tti "large_linear_h${HIDDEN}" \
     "${LOG}/seed_SEED_linear_h${HIDDEN}/stage2_linear_h${HIDDEN}/best_model_SEED.pth" \
-    --classifier_kind linear --linear_hidden_dim "$HIDDEN"
+    --classifier_kind mlp --linear_hidden_dim "$HIDDEN"
 
 run_tti "large_dcnfis_r${RULES_LARGE}" \
     "${LOG}/seed_SEED_dcnfis_r${RULES_LARGE}/stage2_dcnfis_r${RULES_LARGE}/best_model_SEED.pth" \

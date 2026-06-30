@@ -59,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from data import (
     N_CLASSES, N_CONCEPTS, CLASS_CERT_SOURCES, DEFAULT_CLASS_CERT_LABELS_PATH,
+    CLASS_CERT_112_SOURCES, DEFAULT_CLASS_CERT_112_LABELS_PATH,
     build_transform, find_class_imbalance, load_data, parse_concept_indices,
     is_native_subset_source, class_cert_subset,
 )
@@ -202,15 +203,19 @@ def train_stage1(args: argparse.Namespace, device: torch.device,
         split_desc = "train → val  (dev mode)"
 
     cls_src = args.concept_label_source
-    ccp = args.class_cert_labels_path
+    ccp    = args.class_cert_labels_path
+    ccp112 = args.class_cert_112_labels_path
     train_loader      = load_data(train_pkls, image_root, args.batch_size, num_workers=args.num_workers,
-                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp,
+                                  class_cert_112_labels_path=ccp112)
     train_eval_loader = load_data(train_pkls, image_root, args.batch_size,
                                   transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
-                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp,
+                                  class_cert_112_labels_path=ccp112)
     val_loader        = load_data(eval_pkls,  image_root, args.batch_size,
                                   transform=_EVAL_TRANSFORM, num_workers=args.num_workers,
-                                  concept_label_source=cls_src, class_cert_labels_path=ccp)
+                                  concept_label_source=cls_src, class_cert_labels_path=ccp,
+                                  class_cert_112_labels_path=ccp112)
 
     imbalance       = find_class_imbalance(data_dir / "train.pkl")
     imbalance       = [imbalance[i] for i in subset]          # restrict to the bottleneck
@@ -596,13 +601,18 @@ def parse_args() -> argparse.Namespace:
     # Exp 10: class_cert_* sources are native 22-d (soft certainty / hard / shuffled).
     p.add_argument("--concept_label_source", default="class",
                    choices=["class", "instance_hard", "instance_soft",
-                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled",
+                            "class_cert_soft_112", "class_cert_hard_112", "class_cert_shuffled_112"],
                    help="Stage-1 concept targets: class-level (default), per-image "
-                        "instance labels (Exp 5), or native 22-d certainty-modulated "
-                        "concepts (Exp 10 class_cert_*; no --concept_indices).")
+                        "instance labels (Exp 5), native 22-d certainty-modulated "
+                        "concepts (Exp 10 class_cert_*; no --concept_indices), or "
+                        "full 112-d certainty-modulated concepts (Exp 11 class_cert_*_112).")
     p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
                    help="Path to the class_cert label table (Exp 10), built by "
                         "src/build_class_cert_labels.py.")
+    p.add_argument("--class_cert_112_labels_path", default=DEFAULT_CLASS_CERT_112_LABELS_PATH,
+                   help="Path to the 112-d class_cert label table (Exp 11), built by "
+                        "src/build_class_cert_labels_112.py.")
     # Exp 6: freeze the InceptionV3 backbone and train only the concept head(s).
     p.add_argument("--freeze_backbone", action="store_true",
                    help="Freeze the InceptionV3 backbone in stage 1 and train "

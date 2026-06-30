@@ -37,7 +37,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 
 from data import (
-    N_CONCEPTS, DEFAULT_CLASS_CERT_LABELS_PATH,
+    N_CONCEPTS, DEFAULT_CLASS_CERT_LABELS_PATH, DEFAULT_CLASS_CERT_112_LABELS_PATH,
     build_transform, load_data, parse_concept_indices,
     is_native_subset_source, class_cert_subset,
 )
@@ -158,6 +158,7 @@ def main(args: argparse.Namespace) -> None:
             drop_last=False,    # keep every sample (load_data would else drop the train split's last batch)
             concept_label_source=args.concept_label_source,
             class_cert_labels_path=args.class_cert_labels_path,
+            class_cert_112_labels_path=args.class_cert_112_labels_path,
         )
 
         tensors = run_inference(model, loader, device, col_idx)
@@ -216,11 +217,15 @@ def parse_args() -> argparse.Namespace:
                    help="Which splits to process (default: all three)")
     p.add_argument("--concept_label_source", default="class",
                    choices=["class", "instance_hard", "instance_soft",
-                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled"],
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled",
+                            "class_cert_soft_112", "class_cert_hard_112", "class_cert_shuffled_112"],
                    help="Which GT concept labels to cache (Exp 5 evaluates "
-                        "against instance_hard; Exp 10 against class_cert_hard).")
+                        "against instance_hard; Exp 10 against class_cert_hard; "
+                        "Exp 11 against class_cert_hard_112).")
     p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
                    help="Path to the Exp 10 class_cert label table.")
+    p.add_argument("--class_cert_112_labels_path", default=DEFAULT_CLASS_CERT_112_LABELS_PATH,
+                   help="Path to the Exp 11 112-d class_cert label table.")
     p.add_argument("--concept_indices", default="",
                    help="Comma-separated 0-indexed columns into the 112-vector "
                         "matching the Stage-1 bottleneck (Exp 9: the 22 cols). "
