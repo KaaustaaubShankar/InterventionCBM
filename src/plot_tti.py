@@ -66,7 +66,7 @@ COLOR = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77"}  # blue /
 # Policy styling for the overlay plot.
 POLICY_COLOR = {"abstain": "#2166ac", "zero": "#d6604d", "oracle": "#4daf4a"}
 POLICY_LABEL = {"abstain": "abstain", "zero": "zero", "oracle": "oracle"}
-MODEL_STYLE = {"linear": ("-", "^"), "anfis": ("--", "o"), "dcnfis": ( "-.", "s")}  # triangle / dot
+MODEL_STYLE = {"linear": "-", "anfis": "--", "dcnfis": ":"}  # solid / dashed / dotted
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -151,8 +151,8 @@ def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
                 ax.plot(x, y,
                         label=LABEL[scale][model_key],
                         color=COLOR[model_key],
-                        linewidth=2,
-                        marker="o", markersize=3)
+                        linestyle=MODEL_STYLE[model_key],
+                        linewidth=2)
 
             scale_title = "Small" if scale == "small" else "Large"
             style_ax(ax, f"{scale_title} Models — Seed {seed}")
@@ -205,10 +205,12 @@ def plot_summary(tti_dir: Path, out_dir: Path, policy: str) -> None:
             label = LABEL[scale][model_key]
             color = COLOR[model_key]
 
+            ls = MODEL_STYLE[model_key]
+
             # Individual seed traces (thin, semi-transparent)
             for i, y in enumerate(all_curves):
                 ax.plot(x_ref, y,
-                        color=color, linewidth=0.8, alpha=0.3,
+                        color=color, linestyle=ls, linewidth=0.8, alpha=0.3,
                         label=f"_seed{i+1}")
 
             # Mean ± std band
@@ -216,7 +218,7 @@ def plot_summary(tti_dir: Path, out_dir: Path, policy: str) -> None:
                             color=color, alpha=0.15)
             ax.plot(x_ref, mean,
                     label=label,
-                    color=color, linewidth=2.5, marker="o", markersize=3)
+                    color=color, linestyle=ls, linewidth=2.5)
 
         scale_title = "Small" if scale == "small" else "Large"
         style_ax(ax, f"{scale_title} Models — All Seeds")
@@ -265,7 +267,6 @@ def plot_policy_comparison(tti_dir: Path, out_dir: Path,
     any_data = False
     for ax, (scale, models) in zip(axes, PAIRS.items()):
         for model_key, run_prefix in models.items():
-            linestyle, marker = MODEL_STYLE[model_key]
             for policy in real:
                 res = _mean_curve(tti_dir, policy, run_prefix)
                 if res is None:
@@ -275,8 +276,8 @@ def plot_policy_comparison(tti_dir: Path, out_dir: Path,
                 ax.plot(x, mean,
                         label=f"{LABEL[scale][model_key]} — {POLICY_LABEL[policy]}",
                         color=POLICY_COLOR.get(policy, "#777777"),
-                        linestyle=linestyle, marker=marker,
-                        linewidth=2, markersize=5)
+                        linestyle=MODEL_STYLE[model_key],
+                        linewidth=2)
 
         scale_title = "Small" if scale == "small" else "Large"
         style_ax(ax, f"{scale_title} Models — Policies")
