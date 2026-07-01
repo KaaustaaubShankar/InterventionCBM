@@ -178,6 +178,7 @@ def load_run(run_dir: Path, device: torch.device) -> tuple[nn.Module, dict]:
         classifier=res["classifier"],
         hidden_dim=res.get("hidden_dim") or 0,
         num_rules=res.get("num_rules") or 1,
+        dcnfis_aggregation=res.get("dcnfis_aggregation") or "logsumexp",
     )
     n_concepts = res["n_concepts"]
     model = build_model(spec, n_concepts)

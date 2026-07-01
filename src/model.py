@@ -251,6 +251,24 @@ class DCNFISClassifier(nn.Module):
 
     Input: concept activations in [0, 1] (post-sigmoid). Output: class logits
     (B, num_classes); apply softmax / CrossEntropyLoss downstream.
+
+    Rule aggregation within a class (Layer 4) is configurable via
+    `aggregation`:
+
+      "logsumexp" (default, original behaviour)
+        z_c = logsumexp_r zeta_{c,r}
+        A smooth-max over rules. Note this grows with num_rules (more rules
+        that fire ⇒ larger z_c), so its scale is not directly comparable
+        across different R.
+
+      "weighted_avg"
+        weights_{c,r} = softmax_r(omega_{c,r})   # normalized firing strength
+        z_c           = sum_r weights_{c,r} * zeta_{c,r}
+        This is the classic Takagi-Sugeno-Kang weighted-average aggregation:
+        each rule's contribution is weighted by how strongly its antecedent
+        fired (relative to the other rules of the same class), and the
+        result is a convex combination of the per-rule logits — bounded in
+        [min_r zeta_{c,r}, max_r zeta_{c,r}] regardless of R.
     """
 
     def __init__(
@@ -258,15 +276,19 @@ class DCNFISClassifier(nn.Module):
         num_concepts: int,
         num_classes: int,
         num_rules: int = 1,
+        aggregation: str = "logsumexp",
     ):
         super().__init__()
 
         if num_rules < 1:
             raise ValueError("num_rules must be at least 1")
+        if aggregation not in ("logsumexp", "weighted_avg"):
+            raise ValueError("aggregation must be 'logsumexp' or 'weighted_avg'")
 
         self.num_concepts = num_concepts
         self.num_classes = num_classes
         self.num_rules = num_rules
+        self.aggregation = aggregation
 
         # Antecedents: Gaussian centres and raw widths (beta = softplus(raw)).
         self.rule_centers = nn.Parameter(torch.empty(num_classes, num_rules, num_concepts))
@@ -312,7 +334,12 @@ class DCNFISClassifier(nn.Module):
         scale = F.softplus(self.raw_gate_scale)
         zeta = scale * omega + consequent                    # (B, C, R)
 
-        # Layer 4 (pre-softmax): aggregate rules via logsumexp → class logits.
+        # Layer 4 (pre-softmax): aggregate rules of the same class → class logits.
+        if self.aggregation == "weighted_avg":
+            # TSK weighted average: normalize firing strength across the R
+            # rules of each class, then take a convex combination of zeta.
+            rule_weights = F.softmax(omega, dim=-1)          # (B, C, R), sums to 1 over R
+            return (rule_weights * zeta).sum(dim=-1)         # (B, C)
         return torch.logsumexp(zeta, dim=-1)                 # (B, C)
 
 

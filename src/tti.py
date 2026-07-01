@@ -224,7 +224,7 @@ def predict_concepts(ckpt: Path, test_pkl: Path, image_root: Path,
 # ─────────────────────────────────────────────────────────────────────────────
 
 def load_stage2(ckpt: Path, kind: str, num_rules: int, hidden_dim: int,
-                device: torch.device) -> nn.Module:
+                device: torch.device, dcnfis_aggregation: str = "logsumexp") -> nn.Module:
     # ADAPTATION #2: build architecture then load_state_dict (no torch.load(whole)).
     if kind == "linear":
         m: nn.Module = ConceptClassifier(N_CONCEPTS, N_CLASSES)
@@ -233,7 +233,8 @@ def load_stage2(ckpt: Path, kind: str, num_rules: int, hidden_dim: int,
     elif kind == "anfis":
         m = FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules)
     elif kind == "dcnfis":
-        m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules)
+        m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules,
+                             aggregation=dcnfis_aggregation)
     else:
         raise ValueError(f"unknown classifier_kind: {kind}")
     m.load_state_dict(torch.load(ckpt, map_location=device))
@@ -326,7 +327,8 @@ def run_seed(stage1_ckpt: Path, stage2_ckpt: Path, args,
     Returns (max_curve, mean_curve, acc_pred, acc_gt) over n_replace = 0..n_groups.
     """
     model2 = load_stage2(Path(stage2_ckpt), args.classifier_kind, args.num_rules,
-                         args.linear_hidden_dim, device)
+                         args.linear_hidden_dim, device,
+                         dcnfis_aggregation=getattr(args, "dcnfis_aggregation", "logsumexp"))
     G = group_concept_matrix(group_dict)
 
     # Stage-1 predicted probabilities.
@@ -503,6 +505,9 @@ def parse_args() -> argparse.Namespace:
                    default="linear")  # ADAPTATION #2
     p.add_argument("--num_rules", type=int, default=1,
                    help="ANFIS/DCNFIS rules per class (must match checkpoint)")
+    p.add_argument("--dcnfis_aggregation", default="logsumexp",
+                   choices=["logsumexp", "weighted_avg"],
+                   help="Must match how the DCNFIS checkpoint was trained")
     p.add_argument("--linear_hidden_dim", type=int, default=512,
                    help="MLP hidden dim (only used when --classifier_kind mlp)")
     p.add_argument("--mode", choices=["random"], default="random")

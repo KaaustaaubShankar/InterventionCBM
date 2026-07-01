@@ -127,13 +127,16 @@ def build_model(args: argparse.Namespace) -> nn.Module:
     if args.classifier == "anfis":
         return FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=args.num_rules)
     if args.classifier == "dcnfis":
-        return DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=args.num_rules)
+        return DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=args.num_rules,
+                                 aggregation=args.dcnfis_aggregation)
     raise ValueError(f"unknown classifier {args.classifier!r}")
 
 
 def classifier_tag(args: argparse.Namespace) -> str:
     if args.classifier == "linear":
         return f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
+    if args.classifier == "dcnfis" and args.dcnfis_aggregation == "weighted_avg":
+        return f"{args.classifier}_r{args.num_rules}_wavg"
     return f"{args.classifier}_r{args.num_rules}"
 
 
@@ -248,6 +251,8 @@ def main(args: argparse.Namespace) -> None:
         "tag": tag,
         "num_rules": args.num_rules if args.classifier != "linear" else None,
         "hidden_dim": args.hidden_dim if args.classifier == "linear" else None,
+        "dcnfis_aggregation": (getattr(args, "dcnfis_aggregation", "logsumexp")
+                               if args.classifier == "dcnfis" else None),
         "n_params": n_params,
         "seed": args.seed,
         "best_epoch": best_epoch,
@@ -268,6 +273,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--classifier", required=True, choices=["linear", "anfis", "dcnfis"])
     p.add_argument("--num_rules", type=int, default=4,
                    help="ANFIS/DCNFIS rules per class (ignored for linear)")
+    p.add_argument("--dcnfis_aggregation", default="logsumexp",
+                   choices=["logsumexp", "weighted_avg"],
+                   help="DCNFIS rule aggregation within a class (ignored otherwise)")
     p.add_argument("--hidden_dim", type=int, default=512,
                    help="Linear MLP hidden size (0 = plain linear 112->200)")
     p.add_argument("--data_dir", default="data/class_attr_data_10")

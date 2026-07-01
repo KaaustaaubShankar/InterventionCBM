@@ -131,8 +131,10 @@ def load_anfis(ckpt: Path, num_rules: int, device: torch.device,
 
 
 def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device,
-                num_concepts: int = N_CONCEPTS) -> DCNFISClassifier:
-    m = DCNFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules).to(device)
+                num_concepts: int = N_CONCEPTS,
+                aggregation: str = "logsumexp") -> DCNFISClassifier:
+    m = DCNFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules,
+                         aggregation=aggregation).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
@@ -232,7 +234,8 @@ def main(args: argparse.Namespace) -> None:
         cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device, num_concepts)
     if args.dcnfis_ckpt:
         dcnfis_rules = args.dcnfis_num_rules if args.dcnfis_num_rules > 0 else args.num_rules
-        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device, num_concepts)
+        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device, num_concepts,
+                                          aggregation=args.dcnfis_aggregation)
     if not cy_models:
         raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt / --dcnfis_ckpt")
 
@@ -359,6 +362,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--dcnfis_num_rules", type=int, default=-1,
                    help="DCNFIS rules per class (must match checkpoint; "
                         "default -1 = reuse --num_rules)")
+    p.add_argument("--dcnfis_aggregation", default="logsumexp",
+                   choices=["logsumexp", "weighted_avg"],
+                   help="Must match how the DCNFIS checkpoint was trained")
     p.add_argument("--data_dir",     default="data/class_attr_data_10")
     p.add_argument("--image_root",   default="data/CUB_200_2011")
     p.add_argument("--concept_label_source", default="class",

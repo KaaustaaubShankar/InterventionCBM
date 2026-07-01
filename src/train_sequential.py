@@ -405,6 +405,8 @@ def _classifier_tag(args: argparse.Namespace) -> str:
     if args.classifier == "linear":
         return f"linear_h{args.hidden_dim}" if args.hidden_dim > 0 else "linear"
     if args.classifier == "dcnfis":
+        if getattr(args, "dcnfis_aggregation", "logsumexp") == "weighted_avg":
+            return f"dcnfis_r{args.num_rules}_wavg"
         return f"dcnfis_r{args.num_rules}"
     return f"anfis_r{args.num_rules}"
 
@@ -434,6 +436,7 @@ def train_stage2(
             num_concepts=num_concepts,
             num_classes=N_CLASSES,
             num_rules=args.num_rules,
+            aggregation=getattr(args, "dcnfis_aggregation", "logsumexp"),
         ).to(device)
     else:
         model = FirstOrderANFISClassifier(
@@ -522,6 +525,8 @@ def train_stage2(
         "tag": classifier_tag,
         "num_rules": args.num_rules if args.classifier != "linear" else None,
         "hidden_dim": args.hidden_dim if args.classifier == "linear" else None,
+        "dcnfis_aggregation": (getattr(args, "dcnfis_aggregation", "logsumexp")
+                               if args.classifier == "dcnfis" else None),
         "n_concepts": num_concepts,
         "concept_indices": list(subset),
         "n_params": n_params,
@@ -630,6 +635,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--classifier",  default="linear", choices=["linear", "anfis", "dcnfis"])
     p.add_argument("--num_rules",   type=int, default=1,
                    help="ANFIS/DCNFIS rules per class (ignored for linear)")
+    p.add_argument("--dcnfis_aggregation", default="logsumexp",
+                   choices=["logsumexp", "weighted_avg"],
+                   help="DCNFIS rule aggregation within a class (ignored otherwise)")
     p.add_argument("--hidden_dim",  type=int, default=0,
                    help="Hidden layer size for large linear MLP (0 = plain linear, e.g. 512 for large)")
     # Paper Sequential_CtoY: lr=0.001, wd=0.00004
