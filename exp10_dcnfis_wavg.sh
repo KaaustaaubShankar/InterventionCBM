@@ -41,12 +41,13 @@ cd "$(dirname "$0")"   # repo root, so relative data/ paths resolve
 SEEDS="${SEEDS:-1 2 3}"
 RULES_SMALL="${RULES_SMALL:-1}"
 RULES_LARGE="${RULES_LARGE:-4}"
-LOG="${LOG:-outputs/exp10/seq}"
+LOG="${LOG:-outputs/exp12/seq}"
+INPUT="${INPUT:-outputs/exp10/seq}"
 LABELS="${LABELS:-data/class_cert/class_cert_labels.pt}"
-STAGE1="${STAGE1:-${LOG}/seed_1_linear/stage1/best_model_1.pth}"
+STAGE1="${STAGE1:-${INPUT}/seed_1_linear/stage1/best_model_1.pth}"
 POLICIES="${POLICIES:-abstain zero oracle}"
 N_TRIALS="${N_TRIALS:-5}"
-TTI_DIR="${TTI_DIR:-outputs/exp10/tti}"
+TTI_DIR="${TTI_DIR:-outputs/exp12/tti}"
 
 SRC="class_cert_soft"    # same soft Stage-1 targets as exp10_seq.sh
 
