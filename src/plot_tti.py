@@ -20,6 +20,20 @@ And, when more than one policy is present:
 Usage:
     python src/plot_tti.py [--tti_dir outputs/exp4/tti] [--out_dir outputs/exp4/plots]
                            [--policies abstain zero oracle]
+
+DCNFIS weighted-average variant:
+    The "dcnfis_wavg" model (DCNFISClassifier with --dcnfis_aggregation
+    weighted_avg) is retrained into its own experiment directory rather than
+    alongside the original logsumexp DCNFIS runs (e.g. exp10_dcnfis_wavg.sh
+    writes to outputs/exp12/tti while the linear/ANFIS/DCNFIS baselines stay
+    under outputs/exp10/tti). Pass --wavg_tti_dir to point at that second
+    directory; it defaults to --tti_dir if omitted (i.e. all four models read
+    from the same place). Policy subfolders are still auto-detected from the
+    primary --tti_dir only.
+
+    python src/plot_tti.py --tti_dir outputs/exp10/tti \\
+                           --wavg_tti_dir outputs/exp12/tti \\
+                           --out_dir outputs/exp10/plots
 """
 from __future__ import annotations
 
@@ -48,25 +62,34 @@ PAIRS = {
         "linear": "small_linear",
         "anfis":  "small_anfis_r1",
         "dcnfis": "small_dcnfis_r1",
+        "dcnfis_wavg": "small_dcnfis_r1_wavg",
     },
     "large": {
         "linear": "large_linear_h512",
         "anfis":  "large_anfis_r4",
         "dcnfis": "large_dcnfis_r4",
+        "dcnfis_wavg": "large_dcnfis_r4_wavg",
     },
 }
 
 LABEL = {
-    "small": {"linear": "Linear",        "anfis": "ANFIS (k=1)", "dcnfis": "DCNFIS (k=1)"},
-    "large": {"linear": "Linear (h=512)", "anfis": "ANFIS (k=4)", "dcnfis": "DCNFIS (k=4)"},
+    "small": {"linear": "Linear",        "anfis": "ANFIS (k=1)", "dcnfis": "DCNFIS (k=1)",
+              "dcnfis_wavg": "DCNFIS-WAvg (k=1)"},
+    "large": {"linear": "Linear (h=512)", "anfis": "ANFIS (k=4)", "dcnfis": "DCNFIS (k=4)",
+              "dcnfis_wavg": "DCNFIS-WAvg (k=4)"},
 }
 
-COLOR = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77"}  # blue / red-orange / green
+# blue / red-orange / green / purple
+COLOR = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77", "dcnfis_wavg": "#7570b3"}
+
+# Models that live in a separate experiment directory from the rest (see
+# --wavg_tti_dir in main()); everything else reads from the primary --tti_dir.
+SEPARATE_DIR_MODELS = {"dcnfis_wavg"}
 
 # Policy styling for the overlay plot.
 POLICY_COLOR = {"abstain": "#2166ac", "zero": "#d6604d", "oracle": "#4daf4a"}
 POLICY_LABEL = {"abstain": "abstain", "zero": "zero", "oracle": "oracle"}
-MODEL_STYLE = {"linear": "-", "anfis": "--", "dcnfis": ":"}  # solid / dashed / dotted
+MODEL_STYLE = {"linear": "-", "anfis": "--", "dcnfis": ":", "dcnfis_wavg": "-."}  # solid/dashed/dotted/dash-dot
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -131,7 +154,7 @@ def policy_suffix(policy: str) -> str:
 # Per-seed figures
 # ──────────────────────────────────────────────────────────────────────────────
 
-def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
+def plot_per_seed(tti_dirs: dict[str, Path], out_dir: Path, policy: str) -> None:
     for seed in SEEDS:
         fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=False)
         fig.suptitle(
@@ -143,7 +166,7 @@ def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
         for ax, (scale, models) in zip(axes, PAIRS.items()):
             for model_key, run_prefix in models.items():
                 run_name = f"{run_prefix}_seed{seed}"
-                data = load(tti_dir, policy, run_name)
+                data = load(tti_dirs[model_key], policy, run_name)
                 if data is None:
                     continue
                 any_data = True
@@ -172,7 +195,7 @@ def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
 # Summary figure (mean ± std across seeds)
 # ──────────────────────────────────────────────────────────────────────────────
 
-def plot_summary(tti_dir: Path, out_dir: Path, policy: str) -> None:
+def plot_summary(tti_dirs: dict[str, Path], out_dir: Path, policy: str) -> None:
     fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=False)
     fig.suptitle(
         f"Test-Time Intervention — Seed-Averaged Summary{policy_suffix(policy)}",
@@ -187,7 +210,7 @@ def plot_summary(tti_dir: Path, out_dir: Path, policy: str) -> None:
 
             for seed in SEEDS:
                 run_name = f"{run_prefix}_seed{seed}"
-                data = load(tti_dir, policy, run_name)
+                data = load(tti_dirs[model_key], policy, run_name)
                 if data is None:
                     continue
                 x, y = curve(data)
@@ -254,7 +277,7 @@ def _mean_curve(tti_dir: Path, policy: str, run_prefix: str):
     return x_ref, np.stack(all_curves).mean(axis=0)
 
 
-def plot_policy_comparison(tti_dir: Path, out_dir: Path,
+def plot_policy_comparison(tti_dirs: dict[str, Path], out_dir: Path,
                            policies: list[str]) -> None:
     real = [p for p in policies if p != FLAT]
     if len(real) < 2:
@@ -268,7 +291,7 @@ def plot_policy_comparison(tti_dir: Path, out_dir: Path,
     for ax, (scale, models) in zip(axes, PAIRS.items()):
         for model_key, run_prefix in models.items():
             for policy in real:
-                res = _mean_curve(tti_dir, policy, run_prefix)
+                res = _mean_curve(tti_dirs[model_key], policy, run_prefix)
                 if res is None:
                     continue
                 any_data = True
@@ -301,6 +324,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Plot Experiment 4 TTI results")
     p.add_argument("--tti_dir", default="outputs/exp4/tti",
                    help="Directory containing policy subfolders (or flat runs)")
+    p.add_argument("--wavg_tti_dir", default=None,
+                   help="Directory for the dcnfis_wavg runs, if trained into a "
+                        "separate experiment dir (e.g. outputs/exp12/tti while "
+                        "--tti_dir stays outputs/exp10/tti). Defaults to --tti_dir.")
     p.add_argument("--out_dir", default="outputs/exp4/plots",
                    help="Directory to write PNG files")
     p.add_argument("--policies", nargs="*", default=None,
@@ -308,20 +335,25 @@ def main() -> None:
     args = p.parse_args()
 
     tti_dir = Path(args.tti_dir)
+    wavg_dir = Path(args.wavg_tti_dir) if args.wavg_tti_dir else tti_dir
+    tti_dirs = {model_key: (wavg_dir if model_key in SEPARATE_DIR_MODELS else tti_dir)
+                for scale_models in PAIRS.values() for model_key in scale_models}
     out_root = Path(args.out_dir)
 
     policies = args.policies if args.policies else detect_policies(tti_dir)
     print(f"Policies: {[policy_tag(p) for p in policies]}")
+    if wavg_dir != tti_dir:
+        print(f"dcnfis_wavg runs read from: {wavg_dir}")
 
     for policy in policies:
         # Flat layout writes straight into out_root; policies get a subfolder.
         out_dir = out_root if policy == FLAT else out_root / policy
         out_dir.mkdir(parents=True, exist_ok=True)
-        plot_per_seed(tti_dir, out_dir, policy)
-        plot_summary(tti_dir, out_dir, policy)
+        plot_per_seed(tti_dirs, out_dir, policy)
+        plot_summary(tti_dirs, out_dir, policy)
 
     out_root.mkdir(parents=True, exist_ok=True)
-    plot_policy_comparison(tti_dir, out_root, policies)
+    plot_policy_comparison(tti_dirs, out_root, policies)
 
 
 if __name__ == "__main__":
