@@ -206,8 +206,22 @@ def main(args: argparse.Namespace) -> None:
     stage1 = args.stage1_ckpts
     if len(stage1) == 1:
         stage1 = stage1 * len(args.dcnfis_ckpts)
-    assert len(stage1) == len(args.dcnfis_ckpts) == len(args.linear_ckpts), \
-        "provide one stage1 (shared) or one per seed, and one dcnfis+linear per seed"
+    assert len(stage1) == len(args.dcnfis_ckpts) == len(args.linear_ckpts), (
+        f"got {len(stage1)} stage1, {len(args.dcnfis_ckpts)} dcnfis, "
+        f"{len(args.linear_ckpts)} linear ckpts. Provide one stage1 (shared) or "
+        "one per seed, and one dcnfis+linear per seed. NOTE: bash brace expansion "
+        "seed_{1,2,3}...best_model_{1,2,3} is a 3x3 CROSS product (9 paths); use a "
+        "loop so seed N pairs with best_model_N.")
+
+    # Fail fast: verify every checkpoint exists before the (expensive) seed-1 run.
+    missing = [p for p in (*stage1, *args.dcnfis_ckpts, *args.linear_ckpts)
+               if not Path(p).exists()]
+    if missing:
+        raise FileNotFoundError(
+            "Checkpoint(s) not found — check your paths. If a seed_i directory is "
+            "paired with a best_model_j (i != j), your shell brace expansion built a "
+            "cross product; use a loop to pair seed N with best_model_N:\n  "
+            + "\n  ".join(missing))
 
     names  = load_names(args.names_json)
     sweep  = list(range(n_groups + 1)) if args.sweep else [n_attr]
@@ -315,6 +329,12 @@ def main(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "firing_probe.json").write_text(json.dumps(summary, indent=2))
 
+    # Persist per-image attribution arrays so plots can be regenerated (and the
+    # antecedent-vs-penalty scatter rebuilt) without re-running the model.
+    np.savez(out_dir / "firing_probe_arrays.npz",
+             dz=dz, ante=ante, cons=cons, penalty=pen,
+             rule_switch=swi.astype(np.int8))
+
     # ── per-concept damage ranking ─────────────────────────────────────────
     mean_dmg = dmg_sum / np.maximum(dmg_cnt, 1.0)
     order = np.argsort(mean_dmg)                 # most negative (most damaging) first
@@ -352,7 +372,7 @@ def main(args: argparse.Namespace) -> None:
         sub = np.random.default_rng(0).choice(len(ante),
                                               size=min(3000, len(ante)), replace=False)
         ax[1].scatter(pen[sub], ante[sub], s=6, alpha=0.3, color="#55A868")
-        ax[1].set_xlabel(r"$\sum_{j\in Z}\; s\cdot\tfrac12\beta\mu^2$  (penalty proxy)")
+        ax[1].set_xlabel(r"$\sum_{j\in Z}\, s\cdot\frac{1}{2}\beta\mu^2$  (penalty proxy)")
         ax[1].set_ylabel("antecedent Δlogit (firing)")
         ax[1].set_title(f"firing drop vs penalty  (r={safe_corr(pen, ante):.2f})")
 
