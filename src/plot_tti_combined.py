@@ -22,6 +22,18 @@ Usage:
     python src/plot_tti_combined.py --tti_dir outputs/exp10/tti \
                                     --out_dir  outputs/exp10/plots \
                                     --policies abstain zero oracle
+
+DCNFIS weighted-average variant:
+    The "dcnfis_wavg" model (DCNFISClassifier with --dcnfis_aggregation
+    weighted_avg) is trained into its own experiment directory rather than
+    alongside the original logsumexp DCNFIS runs (e.g. exp10_dcnfis_wavg.sh
+    writes to outputs/exp12/tti while the other 6 models stay under
+    outputs/exp10/tti). Pass --wavg_tti_dir to point at that second
+    directory; it defaults to --tti_dir if omitted.
+
+    python src/plot_tti_combined.py --tti_dir outputs/exp10/tti \
+                                    --wavg_tti_dir outputs/exp12/tti \
+                                    --out_dir outputs/exp12/plots
 """
 from __future__ import annotations
 
@@ -46,21 +58,29 @@ PAIRS = {
         "linear": "small_linear",
         "anfis":  "small_anfis_r1",
         "dcnfis": "small_dcnfis_r1",
+        "dcnfis_wavg": "small_dcnfis_r1_wavg",
     },
     "large": {
         "linear": "large_linear_h512",
         "anfis":  "large_anfis_r4",
         "dcnfis": "large_dcnfis_r4",
+        "dcnfis_wavg": "large_dcnfis_r4_wavg",
     },
 }
 
 LABEL = {
-    "small": {"linear": "Linear (small)",       "anfis": "ANFIS k=1 (small)",  "dcnfis": "DCNFIS k=1 (small)"},
-    "large": {"linear": "Linear h=512 (large)", "anfis": "ANFIS k=4 (large)",  "dcnfis": "DCNFIS k=4 (large)"},
+    "small": {"linear": "Linear (small)",       "anfis": "ANFIS k=1 (small)",  "dcnfis": "DCNFIS k=1 (small)",
+              "dcnfis_wavg": "DCNFIS-WAvg k=1 (small)"},
+    "large": {"linear": "Linear h=512 (large)", "anfis": "ANFIS k=4 (large)",  "dcnfis": "DCNFIS k=4 (large)",
+              "dcnfis_wavg": "DCNFIS-WAvg k=4 (large)"},
 }
 
-COLOR    = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77"}
+COLOR    = {"linear": "#2166ac", "anfis": "#d6604d", "dcnfis": "#1b9e77", "dcnfis_wavg": "#7570b3"}
 SIZE_LS  = {"small": "-", "large": "--"}
+
+# Models that live in a separate experiment directory from the rest (see
+# --wavg_tti_dir in main()); everything else reads from the primary --tti_dir.
+SEPARATE_DIR_MODELS = {"dcnfis_wavg"}
 
 POLICY_COLOR = {"abstain": "#2166ac", "zero": "#d6604d", "oracle": "#4daf4a"}
 POLICY_LABEL = {"abstain": "Abstain", "zero": "Zero", "oracle": "Oracle"}
@@ -128,10 +148,10 @@ def style_ax(ax: plt.Axes, title: str) -> None:
 # Draw all 6 models onto a single axes  (also builds table dict)
 # ──────────────────────────────────────────────────────────────────────────────
 
-def draw_all_six(ax: plt.Axes, tti_dir: Path, policy: str, seed: int
+def draw_all_six(ax: plt.Axes, tti_dirs: dict[str, Path], policy: str, seed: int
                  ) -> tuple[bool, dict]:
     """
-    Plot all 6 curves for one seed onto ax.
+    Plot all curves for one seed onto ax.
     Returns (any_data, table) where table is ready to serialise as JSON.
     """
     table: dict = {"n_replace": None, "models": {}}
@@ -139,7 +159,7 @@ def draw_all_six(ax: plt.Axes, tti_dir: Path, policy: str, seed: int
 
     for scale in ("small", "large"):
         for model_key, run_prefix in PAIRS[scale].items():
-            data = load(tti_dir, policy, f"{run_prefix}_seed{seed}")
+            data = load(tti_dirs[model_key], policy, f"{run_prefix}_seed{seed}")
             if data is None:
                 continue
             any_data = True
@@ -154,10 +174,10 @@ def draw_all_six(ax: plt.Axes, tti_dir: Path, policy: str, seed: int
     return any_data, table
 
 
-def draw_all_six_summary(ax: plt.Axes, tti_dir: Path, policy: str
+def draw_all_six_summary(ax: plt.Axes, tti_dirs: dict[str, Path], policy: str
                          ) -> tuple[bool, dict]:
     """
-    Mean ± std across seeds for all 6 models onto ax.
+    Mean ± std across seeds for all models onto ax.
     Returns (any_data, table).
     """
     table: dict = {"n_replace": None, "models": {}}
@@ -168,7 +188,7 @@ def draw_all_six_summary(ax: plt.Axes, tti_dir: Path, policy: str
             all_curves: list[np.ndarray] = []
             x_ref: np.ndarray | None = None
             for seed in SEEDS:
-                data = load(tti_dir, policy, f"{run_prefix}_seed{seed}")
+                data = load(tti_dirs[model_key], policy, f"{run_prefix}_seed{seed}")
                 if data is None:
                     continue
                 x, y = curve(data)
@@ -206,13 +226,13 @@ def draw_all_six_summary(ax: plt.Axes, tti_dir: Path, policy: str
 # Per-seed figures
 # ──────────────────────────────────────────────────────────────────────────────
 
-def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
+def plot_per_seed(tti_dirs: dict[str, Path], out_dir: Path, policy: str) -> None:
     for seed in SEEDS:
         fig, ax = plt.subplots(figsize=(8, 5))
         fig.suptitle(f"Test-Time Intervention — Seed {seed}{policy_suffix(policy)}",
                      fontsize=13)
 
-        any_data, table = draw_all_six(ax, tti_dir, policy, seed)
+        any_data, table = draw_all_six(ax, tti_dirs, policy, seed)
         if not any_data:
             plt.close(fig)
             continue
@@ -232,14 +252,14 @@ def plot_per_seed(tti_dir: Path, out_dir: Path, policy: str) -> None:
 # Summary figure
 # ──────────────────────────────────────────────────────────────────────────────
 
-def plot_summary(tti_dir: Path, out_dir: Path, policy: str) -> None:
+def plot_summary(tti_dirs: dict[str, Path], out_dir: Path, policy: str) -> None:
     fig, ax = plt.subplots(figsize=(8, 5))
     fig.suptitle(
         f"Test-Time Intervention — Seed-Averaged Summary{policy_suffix(policy)}",
         fontsize=13,
     )
 
-    any_data, table = draw_all_six_summary(ax, tti_dir, policy)
+    any_data, table = draw_all_six_summary(ax, tti_dirs, policy)
     if not any_data:
         plt.close(fig)
         return
@@ -274,7 +294,7 @@ def _mean_curve(tti_dir: Path, policy: str, run_prefix: str):
     return x_ref, np.stack(all_curves).mean(axis=0)
 
 
-def plot_policy_comparison(tti_dir: Path, out_dir: Path,
+def plot_policy_comparison(tti_dirs: dict[str, Path], out_dir: Path,
                            policies: list[str]) -> None:
     real = [p for p in policies if p != FLAT]
     if len(real) < 2:
@@ -300,7 +320,7 @@ def plot_policy_comparison(tti_dir: Path, out_dir: Path,
 
         for scale in ("small", "large"):
             for model_key, run_prefix in PAIRS[scale].items():
-                res = _mean_curve(tti_dir, policy, run_prefix)
+                res = _mean_curve(tti_dirs[model_key], policy, run_prefix)
                 if res is None:
                     continue
                 any_data = True
@@ -336,24 +356,33 @@ def main() -> None:
         description="Plot TTI results with all 6 models on one axes"
     )
     p.add_argument("--tti_dir", default="outputs/exp10/tti")
+    p.add_argument("--wavg_tti_dir", default=None,
+                   help="Directory for the dcnfis_wavg runs, if trained into a "
+                        "separate experiment dir (e.g. outputs/exp12/tti while "
+                        "--tti_dir stays outputs/exp10/tti). Defaults to --tti_dir.")
     p.add_argument("--out_dir",  default="outputs/exp10/plots")
     p.add_argument("--policies", nargs="*", default=None)
     args = p.parse_args()
 
     tti_dir  = Path(args.tti_dir)
+    wavg_dir = Path(args.wavg_tti_dir) if args.wavg_tti_dir else tti_dir
+    tti_dirs = {model_key: (wavg_dir if model_key in SEPARATE_DIR_MODELS else tti_dir)
+                for scale_models in PAIRS.values() for model_key in scale_models}
     out_root = Path(args.out_dir)
 
     policies = args.policies if args.policies else detect_policies(tti_dir)
     print(f"Policies: {[policy_tag(p) for p in policies]}")
+    if wavg_dir != tti_dir:
+        print(f"dcnfis_wavg runs read from: {wavg_dir}")
 
     for policy in policies:
         out_dir = out_root if policy == FLAT else out_root / policy
         out_dir.mkdir(parents=True, exist_ok=True)
-        plot_per_seed(tti_dir, out_dir, policy)
-        plot_summary(tti_dir, out_dir, policy)
+        plot_per_seed(tti_dirs, out_dir, policy)
+        plot_summary(tti_dirs, out_dir, policy)
 
     out_root.mkdir(parents=True, exist_ok=True)
-    plot_policy_comparison(tti_dir, out_root, policies)
+    plot_policy_comparison(tti_dirs, out_root, policies)
 
 
 if __name__ == "__main__":
