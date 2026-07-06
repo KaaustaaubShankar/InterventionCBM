@@ -281,7 +281,7 @@ def plot_policy_comparison(tti_dir: Path, out_dir: Path,
         return
 
     n = len(real)
-    fig, axes = plt.subplots(1, n, figsize=(6 * n, 5), sharey=False)
+    fig, axes = plt.subplots(1, n, figsize=(6 * n, 5), sharey=True)
     if n == 1:
         axes = [axes]
     fig.suptitle(
