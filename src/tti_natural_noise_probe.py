@@ -190,7 +190,7 @@ def main(args: argparse.Namespace) -> None:
         # Clean reference = exp11's soft percentile-mapped GT on ALL concepts
         # (abstain policy leaves vals untouched: vals = (1-gt)*ptl5 + gt*ptl95, clamped).
         x_gt   = build_intervention_values(gt_binary, certainty, ptl5, ptl95,
-                                           "abstain", hard=False)
+                                           "abstain", False)
         x_pred = pred.astype(np.float32)           # natural-noise input
         Z_all  = np.ones_like(x_gt, dtype=bool)    # every concept participates
 
