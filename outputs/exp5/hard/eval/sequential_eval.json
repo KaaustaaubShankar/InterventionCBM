@@ -2,14 +2,19 @@
   "concept_accuracy": 82.2828,
   "models": {
     "Linear": {
-      "predicted_concepts_acc": 38.0566,
-      "gt_concepts_acc": 24.5081,
-      "gap_pp": -13.5485
+      "predicted_concepts_acc": 48.1533,
+      "gt_concepts_acc": 24.8015,
+      "gap_pp": -23.3517
     },
     "ANFIS": {
       "predicted_concepts_acc": 42.8547,
       "gt_concepts_acc": 20.4004,
       "gap_pp": -22.4543
+    },
+    "DCNFIS": {
+      "predicted_concepts_acc": 50.4315,
+      "gt_concepts_acc": 13.3586,
+      "gap_pp": -37.0728
     }
   },
   "per_concept_accuracy": [

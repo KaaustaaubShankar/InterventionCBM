@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Group-level Test-Time Intervention sweep (Experiment 4).
 #
-# Runs each model config (small/large x linear/ANFIS), 3 seeds, under each
+# Runs each model config (small/large x linear/ANFIS/DCNFIS), 3 seeds, under each
 # visibility policy:
 #   abstain — paper method: only intervene on VISIBLE concepts, keep the model's
 #             prediction for not-visible ones. (recommended / paper reproduction)
@@ -47,6 +47,11 @@ run_config small_anfis_r1 \
   "outputs/exp2/seed_SEED_anfis_r1/stage2_anfis_r1/best_model_SEED.pth" \
   --classifier_kind anfis --num_rules 1
 
+# ── Small DCNFIS (k=1) ────────────────────────────────────────────────────
+run_config small_dcnfis_r1 \
+  "outputs/exp2/seed_SEED_dcnfis_r1/stage2_dcnfis_r1/best_model_SEED.pth" \
+  --classifier_kind dcnfis --num_rules 1
+
 # ── Large linear (h=512) ──────────────────────────────────────────────────
 run_config large_linear_h512 \
   "outputs/exp2/seed_SEED_linear_h512/stage2_linear_h512/best_model_SEED.pth" \
@@ -56,3 +61,8 @@ run_config large_linear_h512 \
 run_config large_anfis_r4 \
   "outputs/exp2/seed_SEED_anfis_r4/stage2_anfis_r4/best_model_SEED.pth" \
   --classifier_kind anfis --num_rules 4
+
+# ── Large DCNFIS (k=4) ────────────────────────────────────────────────────
+run_config large_dcnfis_r4 \
+  "outputs/exp2/seed_SEED_dcnfis_r4/stage2_dcnfis_r4/best_model_SEED.pth" \
+  --classifier_kind dcnfis --num_rules 4

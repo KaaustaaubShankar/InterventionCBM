@@ -9,6 +9,7 @@
     "invisible_policy": "zero",
     "use_invisible": false,
     "class_level": true,
+    "concept_label_source": "class",
     "hard_intervention": false,
     "seed": 0
   },

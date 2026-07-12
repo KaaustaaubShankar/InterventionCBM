@@ -10,6 +10,11 @@
       "predicted_concepts_acc": 76.6137,
       "gt_concepts_acc": 100.0,
       "gap_pp": 23.3863
+    },
+    "DCNFIS": {
+      "predicted_concepts_acc": 75.5954,
+      "gt_concepts_acc": 100.0,
+      "gap_pp": 24.4046
     }
   },
   "per_concept_accuracy": [

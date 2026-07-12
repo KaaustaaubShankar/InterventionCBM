@@ -32,7 +32,12 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 
 from model import ConceptClassifier, MLPClassifier, FirstOrderANFISClassifier, DCNFISClassifier, ConceptPredictor
-from data  import N_CLASSES, N_CONCEPTS, load_data
+from data  import (
+    N_CLASSES, N_CONCEPTS, CLASS_CERT_SOURCES, DEFAULT_CLASS_CERT_LABELS_PATH,
+    DEFAULT_CLASS_CERT_112_LABELS_PATH,
+    load_data, parse_concept_indices, is_native_subset_source, class_cert_subset,
+    load_class_cert_labels,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -43,32 +48,42 @@ def load_gt(
     pkl_paths: list[Path],
     concept_label_source: str = "class",
     instance_labels_path: str | Path = "data/instance_concepts/instance_labels.pt",
+    class_cert_labels_path: str | Path = DEFAULT_CLASS_CERT_LABELS_PATH,
+    class_cert_112_labels_path: str | Path = DEFAULT_CLASS_CERT_112_LABELS_PATH,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Load GT concepts + class labels in pkl order.
 
-    concept_label_source selects class-level (default) or per-image instance
-    labels. For Exp 5, concept accuracy is scored against "instance_hard".
+    concept_label_source selects class-level (default, 112-d), per-image instance
+    labels (Exp 5, 112-d), or native 22-d class_cert_* (Exp 10). For Exp 5
+    concept accuracy is scored against "instance_hard"; for Exp 10 against
+    "class_cert_hard".
     """
-    inst = None
-    if concept_label_source != "class":
+    from data import CLASS_CERT_112_SOURCES, load_class_cert_112_labels
+    table = None
+    if concept_label_source in CLASS_CERT_SOURCES:
+        table = {int(k): v for k, v in
+                 load_class_cert_labels(class_cert_labels_path, concept_label_source).items()}
+    elif concept_label_source in CLASS_CERT_112_SOURCES:
+        table = {int(k): v for k, v in
+                 load_class_cert_112_labels(class_cert_112_labels_path, concept_label_source).items()}
+    elif concept_label_source != "class":
         regime = concept_label_source.replace("instance_", "")
         blob = torch.load(instance_labels_path)
-        inst = {int(k): v for k, v in blob[regime].items()}
+        table = {int(k): v for k, v in blob[regime].items()}
 
     concepts, labels = [], []
     for p in pkl_paths:
         with open(p, "rb") as f:
             data = pickle.load(f)
         for rec in data:
-            if inst is not None:
-                concepts.append(inst[int(rec["id"])])
+            if table is not None:
+                concepts.append(table[int(rec["id"])])   # tensor (class_cert) or list (instance)
             else:
-                concepts.append(rec["attribute_label"])
+                concepts.append(rec["attribute_label"])  # list
             labels.append(rec["class_label"])
-    return (
-        torch.tensor(concepts, dtype=torch.float32),
-        torch.tensor(labels,   dtype=torch.long),
-    )
+    # Elements may be lists (class/instance) or tensors (class_cert); normalize both.
+    concepts_t = torch.stack([torch.as_tensor(c, dtype=torch.float32) for c in concepts])
+    return concepts_t, torch.tensor(labels, dtype=torch.long)
 
 
 @torch.no_grad()
@@ -79,9 +94,10 @@ def predict_concepts(
     batch_size: int,
     num_workers: int,
     device: torch.device,
+    num_concepts: int = N_CONCEPTS,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Run Stage-1 on images; return (sigmoid_probs [N,112], class_labels [N])."""
-    model = ConceptPredictor(num_concepts=N_CONCEPTS, pretrained=False).to(device)
+    """Run Stage-1 on images; return (sigmoid_probs [N,K], class_labels [N])."""
+    model = ConceptPredictor(num_concepts=num_concepts, pretrained=False).to(device)
     model.load_state_dict(torch.load(ckpt, map_location=device))
     model.eval()
     loader = load_data(pkl_paths, image_root, batch_size, num_workers=num_workers)
@@ -97,23 +113,26 @@ def predict_concepts(
 # Model loading
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_linear(ckpt: Path, device: torch.device, hidden_dim: int = 0):
+def load_linear(ckpt: Path, device: torch.device, hidden_dim: int = 0,
+                num_concepts: int = N_CONCEPTS):
     if hidden_dim > 0:
-        m = MLPClassifier(N_CONCEPTS, hidden_dim, N_CLASSES).to(device)
+        m = MLPClassifier(num_concepts, hidden_dim, N_CLASSES).to(device)
     else:
-        m = ConceptClassifier(N_CONCEPTS, N_CLASSES).to(device)
+        m = ConceptClassifier(num_concepts, N_CLASSES).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
 
-def load_anfis(ckpt: Path, num_rules: int, device: torch.device) -> FirstOrderANFISClassifier:
-    m = FirstOrderANFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+def load_anfis(ckpt: Path, num_rules: int, device: torch.device,
+               num_concepts: int = N_CONCEPTS) -> FirstOrderANFISClassifier:
+    m = FirstOrderANFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
 
-def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device) -> DCNFISClassifier:
-    m = DCNFISClassifier(N_CONCEPTS, N_CLASSES, num_rules=num_rules).to(device)
+def load_dcnfis(ckpt: Path, num_rules: int, device: torch.device,
+                num_concepts: int = N_CONCEPTS) -> DCNFISClassifier:
+    m = DCNFISClassifier(num_concepts, N_CLASSES, num_rules=num_rules).to(device)
     m.load_state_dict(torch.load(ckpt, map_location=device))
     return m
 
@@ -169,17 +188,37 @@ def main(args: argparse.Namespace) -> None:
 
     data_dir = Path(args.data_dir)
 
+    # Native-subset sources (Exp 10 class_cert_*) are already 22-d, so GT is not
+    # sliced; otherwise GT is the 112-vector restricted to the bottleneck subset.
+    native = is_native_subset_source(args.concept_label_source)
+    if native:
+        if args.concept_indices.strip():
+            raise SystemExit(
+                "--concept_indices must NOT be set with a class_cert_* source.")
+        subset = class_cert_subset(args.class_cert_labels_path)
+    else:
+        subset = parse_concept_indices(args.concept_indices)
+    num_concepts = len(subset)
+    col_idx      = torch.tensor(subset, dtype=torch.long)
+
     # ── GT concepts + labels ──────────────────────────────────────────────────
     print(f"Loading ground-truth test concepts (source={args.concept_label_source})…")
-    gt_concepts, gt_labels = load_gt([data_dir / "test.pkl"], args.concept_label_source)
+    gt_concepts, gt_labels = load_gt(
+        [data_dir / "test.pkl"], args.concept_label_source,
+        class_cert_labels_path=args.class_cert_labels_path,
+        class_cert_112_labels_path=args.class_cert_112_labels_path)
+    if not native:
+        gt_concepts = gt_concepts.index_select(1, col_idx)   # restrict to the bottleneck subset
     N = gt_concepts.shape[0]
-    print(f"  {N} test samples\n")
+    print(f"  {N} test samples"
+          + (f"  |  concept subset: {num_concepts}/{N_CONCEPTS}" if num_concepts != N_CONCEPTS else "")
+          + "\n")
 
     # ── Predicted concepts ────────────────────────────────────────────────────
     print("Running Stage-1 inference on test images…")
     pred_concepts, _ = predict_concepts(
         Path(args.stage1_ckpt), [data_dir / "test.pkl"],
-        Path(args.image_root), args.batch_size, args.num_workers, device,
+        Path(args.image_root), args.batch_size, args.num_workers, device, num_concepts,
     )
 
     c_acc = concept_accuracy(pred_concepts, gt_concepts)
@@ -188,12 +227,12 @@ def main(args: argparse.Namespace) -> None:
     # ── Load C→Y models ───────────────────────────────────────────────────────
     cy_models: dict[str, nn.Module] = {}
     if args.linear_ckpt:
-        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim)
+        cy_models["Linear"] = load_linear(Path(args.linear_ckpt), device, args.linear_hidden_dim, num_concepts)
     if args.anfis_ckpt:
-        cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device)
+        cy_models["ANFIS"] = load_anfis(Path(args.anfis_ckpt), args.num_rules, device, num_concepts)
     if args.dcnfis_ckpt:
         dcnfis_rules = args.dcnfis_num_rules if args.dcnfis_num_rules > 0 else args.num_rules
-        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device)
+        cy_models["DCNFIS"] = load_dcnfis(Path(args.dcnfis_ckpt), dcnfis_rules, device, num_concepts)
     if not cy_models:
         raise ValueError("Provide at least one of --linear_ckpt / --anfis_ckpt / --dcnfis_ckpt")
 
@@ -323,9 +362,20 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--data_dir",     default="data/class_attr_data_10")
     p.add_argument("--image_root",   default="data/CUB_200_2011")
     p.add_argument("--concept_label_source", default="class",
-                   choices=["class", "instance_hard", "instance_soft"],
+                   choices=["class", "instance_hard", "instance_soft",
+                            "class_cert_soft", "class_cert_hard", "class_cert_shuffled",
+                            "class_cert_soft_112", "class_cert_hard_112", "class_cert_shuffled_112"],
                    help="GT concept labels for concept-accuracy scoring "
-                        "(Exp 5: use instance_hard).")
+                        "(Exp 5: instance_hard; Exp 10: class_cert_hard; "
+                        "Exp 11: class_cert_hard_112).")
+    p.add_argument("--class_cert_labels_path", default=DEFAULT_CLASS_CERT_LABELS_PATH,
+                   help="Path to the Exp 10 class_cert label table.")
+    p.add_argument("--class_cert_112_labels_path", default=DEFAULT_CLASS_CERT_112_LABELS_PATH,
+                   help="Path to the Exp 11 112-d class_cert label table.")
+    p.add_argument("--concept_indices", default="",
+                   help="Comma-separated 0-indexed columns into the 112-vector "
+                        "matching the Stage-1/Stage-2 bottleneck (Exp 9: the 22 "
+                        "cols). Empty = all 112 (default).")
     p.add_argument("--out_dir",      default="outputs/sequential_eval")
     p.add_argument("--batch_size",   type=int, default=64)
     p.add_argument("--num_workers",  type=int, default=4)

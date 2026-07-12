@@ -67,8 +67,7 @@ SOFT_BY_CERTAINTY = {4: 0.95, 3: 0.85, 2: 0.65}
 # Canonical CBM 112-attribute selection, in ascending order, matching the column
 # order of the stored `attribute_label`.  NOTE: these are 0-INDEXED attribute
 # positions (verified empirically against the stored class labels — see
-# verify_selected_attr_ids).  The human-readable attribute_id in attributes.txt
-# is therefore value + 1.
+# verify_selected_attr_ids). 
 CANONICAL_MASK_0IDX = [
     1, 4, 6, 7, 10, 14, 15, 20, 21, 23, 25, 29, 30, 35, 36, 38, 40, 44, 45, 50,
     51, 53, 54, 56, 57, 59, 63, 64, 69, 70, 72, 75, 80, 84, 90, 91, 93, 99, 101,
