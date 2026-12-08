@@ -1,0 +1,7 @@
+# Direct dependencies (versions pinned to the development environment).
+# Install into a fresh virtualenv:  pip install -r requirements.txt
+torch==2.12.1
+torchvision==0.27.1
+numpy==2.4.6
+matplotlib==3.11.0
+pillow==12.2.0
