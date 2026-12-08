@@ -1,3 +1,19 @@
+# Vendored original CBM reference code (clone separately, see README)
 /ConceptBottleneck
+
+# Python
 *.pyc
+__pycache__/
 /venv
+
+# Dataset — not versioned; see data/README.md to obtain/build it
+/data/
+# ...but keep the data documentation
+!/data/README.md
+!/data/class_attr_data_10/
+/data/class_attr_data_10/*
+!/data/class_attr_data_10/description.md
+
+# Heavy model weights / cached concept tensors — regenerable, not versioned
+outputs/**/*.pth
+outputs/**/*.pt
