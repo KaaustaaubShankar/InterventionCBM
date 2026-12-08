@@ -94,6 +94,7 @@ tables in [`docs/experiment_protocol.md`](docs/experiment_protocol.md)):
 | `outputs/` | Per-experiment results — metrics (`.json`/`.csv`) and plots (`.png`). Model weights are not versioned. |
 | `data/` | Datasets & derived labels — **not versioned**; see [`data/README.md`](data/README.md). |
 | `readings/` | The Concept Bottleneck Models paper (reference). |
+| `site/` | A one-page static project explainer (`index.html`) with an interactive intervention demo — deploys to Netlify / GitHub Pages. |
 
 ### `src/` by role
 
