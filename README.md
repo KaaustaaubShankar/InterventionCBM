@@ -45,17 +45,17 @@ On CUB-200-2011 (112 concepts, InceptionV3 backbone, sequential training):
 | Label accuracy with **ground-truth** concepts | ~99–100% |
 | Label accuracy with **predicted** concepts | ~76.6% |
 
-That ~23-point gap is exactly what test-time intervention is meant to close. On
-the certainty-subset intervention setup (7 concept groups, oracle corrections,
-mean over 3 seeds), correcting concept groups lifts top-1 test accuracy from
-~50% to ~88% (**+35 points**):
+That ~23-point gap is exactly what test-time intervention closes. Following the
+paper's CUB protocol — correcting concept *groups* (all 28), oracle corrections,
+mean over 3 seeds — intervention lifts top-1 test accuracy from ~76% (predicted
+concepts) to ~100% (all groups corrected):
 
-| Head | No intervention | All groups corrected | Gain |
+| Head | No intervention | All 28 groups corrected | Gain |
 |---|---|---|---|
-| Linear (small) | 49.3% | 84.1% | +34.9 pp |
-| **DCNFIS (small)** | 51.6% | **87.7%** | +36.1 pp |
-| Linear (large, h=512) | 52.7% | 87.7% | +35.0 pp |
-| **DCNFIS (large, k=4)** | 52.1% | **87.7%** | +35.6 pp |
+| Linear (small) | 76.7% | 99.3% | +22.6 pp |
+| DCNFIS (small) | 75.3% | **99.8%** | +24.5 pp |
+| Linear (large, h=512) | 76.6% | **100.0%** | +23.4 pp |
+| DCNFIS (large, k=4) | 75.4% | 99.8% | +24.4 pp |
 
 **Takeaway:** the fuzzy head is *competitive with or slightly better than* the
 linear baseline — matching it at large scale and beating it at small scale — while
@@ -76,19 +76,18 @@ fuzzy predictor, reproducing the paper's central finding.
 | `docs/` | Experiment protocol and training-protocol notes. |
 | `outputs/` | Per-experiment results — metrics (`.json`/`.csv`) and plots (`.png`). Model weights are not versioned. |
 | `data/` | Datasets & derived labels — **not versioned**; see [`data/README.md`](data/README.md). |
-| `readings/` | Reference papers (CBM, MoE-CBM, uncertainty). |
+| `readings/` | The Concept Bottleneck Models paper (reference). |
 
 ### `src/` by role
 
 | Role | Files |
 |---|---|
-| **Data & labels** | `data.py` (CUB dataset + concept regimes), `make_concept_dataset.py` (cache frozen X→C predictions), `build_instance_labels.py`, `build_class_cert_labels.py`, `build_class_cert_labels_112.py`, `check_cert_entropy.py` |
+| **Data & labels** | `data.py` (CUB dataset + concept loading), `make_concept_dataset.py` (cache frozen X→C predictions) |
 | **Models** | `model.py` — `InceptionV3Encoder`, `ConceptPredictor` (X→C), `ConceptClassifier` (linear C→Y), `MLPClassifier`, `FirstOrderANFISClassifier`, `DCNFISClassifier`, `JointCBM` |
-| **Training** | `train_sequential.py`, `train_independent.py`, `train.py` (joint), `train_cy_subset.py`, `train_instance_cy.py` |
-| **Test-time intervention** | `tti.py`, `tti_cy_subset.py`, `tti_slope.py`, `tti_firing_probe.py`, `tti_firing_probe_subset.py`, `tti_natural_noise_probe.py` |
-| **Evaluation** | `eval_sequential.py` (concept acc, GT vs predicted label acc, gap) |
-| **Interpretability & plots** | `probe_anfis_gate.py`, `plot_membership.py`, `plot_firing_probe.py`, `plot_tti.py`, `plot_tti_combined.py` |
-| **Summaries** | `summarize.py`, `summarize_exp8.py` |
+| **Training** | `train_sequential.py`, `train_independent.py`, `train.py` (joint) |
+| **Test-time intervention** | `tti.py` (group-level intervention sweep) |
+| **Evaluation** | `eval_sequential.py` (concept acc, GT vs predicted label acc, gap), `summarize.py` |
+| **Interpretability & plots** | `probe_anfis_gate.py`, `plot_membership.py`, `plot_firing_probe.py`, `plot_tti.py` |
 
 ---
 
@@ -122,9 +121,9 @@ python src/eval_sequential.py \
     --out_dir     outputs/exp1/eval
 ```
 
-Every experiment has an end-to-end runner under `scripts/` (e.g. `scripts/exp9.sh`,
-`scripts/tti_exp10.sh`); the full protocol with all commands and settings is in
-[`docs/experiment_protocol.md`](docs/experiment_protocol.md).
+End-to-end runners live under `scripts/` (e.g. `scripts/small_anfis.sh`,
+`scripts/large_linear.sh`, `scripts/tti.sh`); the full protocol with all commands
+and settings is in [`docs/experiment_protocol.md`](docs/experiment_protocol.md).
 
 ---
 
