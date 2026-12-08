@@ -62,6 +62,23 @@ linear baseline — matching it at large scale and beating it at small scale —
 exposing inspectable rules. Intervention remains highly effective through the
 fuzzy predictor, reproducing the paper's central finding.
 
+### Beyond the paper
+
+Two further lines of work extend the CBM setup (full write-ups and per-seed
+tables in [`docs/experiment_protocol.md`](docs/experiment_protocol.md)):
+
+- **22-concept bottleneck intervention (Exp 9).** Intervention on a compact
+  22-concept / 7-group bottleneck (a subset of the 112 attributes) instead of the
+  full 28 groups, comparing the linear and ANFIS/DCNFIS heads under the same sweep
+  — `src/train_cy_subset.py`, `src/tti_cy_subset.py`, `scripts/exp9*.sh`,
+  `outputs/exp9/`.
+- **Annotation-uncertainty concepts (Exp 10–11).** Supervising concepts with
+  graded annotator-certainty targets (built from the CUB certainty fields) to test
+  whether softer supervision separates ANFIS from the linear head —
+  `src/build_class_cert_labels.py`, `src/build_class_cert_labels_112.py`,
+  `src/check_cert_entropy.py`, `scripts/exp10*.sh`, `scripts/exp11.sh`,
+  `outputs/exp10/`, `outputs/exp11/`.
+
 > Full protocol, every experiment, and per-seed tables:
 > [`docs/experiment_protocol.md`](docs/experiment_protocol.md).
 
@@ -77,17 +94,18 @@ fuzzy predictor, reproducing the paper's central finding.
 | `outputs/` | Per-experiment results — metrics (`.json`/`.csv`) and plots (`.png`). Model weights are not versioned. |
 | `data/` | Datasets & derived labels — **not versioned**; see [`data/README.md`](data/README.md). |
 | `readings/` | The Concept Bottleneck Models paper (reference). |
+| `site/` | A one-page static project explainer (`index.html`) with an interactive intervention demo — deploys to Netlify / GitHub Pages. |
 
 ### `src/` by role
 
 | Role | Files |
 |---|---|
-| **Data & labels** | `data.py` (CUB dataset + concept loading), `make_concept_dataset.py` (cache frozen X→C predictions) |
+| **Data & labels** | `data.py` (CUB dataset + concept loading), `make_concept_dataset.py` (cache frozen X→C predictions), `build_class_cert_labels.py`, `build_class_cert_labels_112.py`, `check_cert_entropy.py` (annotation-certainty labels, Exp 10–11) |
 | **Models** | `model.py` — `InceptionV3Encoder`, `ConceptPredictor` (X→C), `ConceptClassifier` (linear C→Y), `MLPClassifier`, `FirstOrderANFISClassifier`, `DCNFISClassifier`, `JointCBM` |
-| **Training** | `train_sequential.py`, `train_independent.py`, `train.py` (joint) |
-| **Test-time intervention** | `tti.py` (group-level intervention sweep) |
+| **Training** | `train_sequential.py`, `train_independent.py`, `train.py` (joint), `train_cy_subset.py` (22-concept bottleneck, Exp 9) |
+| **Test-time intervention** | `tti.py` (group-level intervention sweep), `tti_cy_subset.py`, `tti_slope.py` |
 | **Evaluation** | `eval_sequential.py` (concept acc, GT vs predicted label acc, gap), `summarize.py` |
-| **Interpretability & plots** | `probe_anfis_gate.py`, `plot_membership.py`, `plot_firing_probe.py`, `plot_tti.py` |
+| **Interpretability & plots** | `probe_anfis_gate.py`, `plot_membership.py`, `plot_firing_probe.py`, `plot_tti.py`, `plot_tti_combined.py` |
 
 ---
 

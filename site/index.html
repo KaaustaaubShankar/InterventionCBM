@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InterventionCBM — fuzzy concept bottleneck models you can correct</title>
+<meta name="description" content="A reproduction of Concept Bottleneck Models (Koh et al., 2020) on CUB-200-2011, with an ANFIS/DCNFIS neuro-fuzzy concept→label head and test-time intervention.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">Interpretable ML · Concept Bottleneck Models</p>
+    <h1>Intervention<span class="dot">CBM</span></h1>
+    <p class="tagline">A concept bottleneck model you can correct at test time — reproducing Koh&nbsp;et&nbsp;al.&nbsp;(2020) with a neuro-fuzzy concept&rarr;label head.</p>
+
+    <p class="label">Highlights</p>
+    <ul class="highlights">
+      <li>Reproduces Concept Bottleneck Models (ICML&nbsp;2020)</li>
+      <li>ANFIS&nbsp;/&nbsp;DCNFIS fuzzy concept&rarr;label head</li>
+      <li>Test-time intervention lifts accuracy 76%&nbsp;&rarr;&nbsp;~100%</li>
+      <li>Fuzzy head matches or beats the linear baseline</li>
+    </ul>
+
+    <a class="cta" href="https://github.com/KaaustaaubShankar/InterventionCBM" target="_blank" rel="noopener">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+      Code on GitHub
+    </a>
+
+    <p class="stack">PyTorch · InceptionV3 · ANFIS&nbsp;/&nbsp;DCNFIS · CUB-200-2011</p>
+  </header>
+
+  <main>
+
+    <section class="section">
+      <div class="section-head"><span class="section-num">01</span><h2>The question</h2></div>
+      <p class="lead">You can't tell an ordinary image classifier <span class="em">"that's not a bone spur"</span> and watch its answer change. It goes straight from pixels to a label, with nothing a person can reach in between.</p>
+      <p>Concept Bottleneck Models fix that. They first predict human-readable <em>concepts</em> from the image — wing colour, bill shape, breast pattern — and then predict the label <em>only</em> from those concepts. Because the concepts are exposed, a person can correct one at test time and the prediction updates. This project reproduces that pipeline on the CUB-200-2011 bird dataset and asks one focused question:</p>
+      <p><strong>Does replacing the usual linear concept&rarr;label layer with an interpretable neuro-fuzzy predictor (ANFIS&nbsp;/&nbsp;DCNFIS) change how well the model responds to human correction?</strong></p>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><span class="section-num">02</span><h2>How it works</h2></div>
+      <p>The pipeline is <span class="mono">X&rarr;C&rarr;Y</span>. An InceptionV3 backbone maps each image to <strong>112 bird-attribute concepts</strong> (X&rarr;C); a second model maps those concepts to one of <strong>200 species</strong> (C&rarr;Y).</p>
+      <p>All three training schemes from the paper — <em>sequential</em>, <em>independent</em>, and <em>joint</em> — are reproduced with the original hyperparameters, so the comparison stays apples-to-apples. The twist is the C&rarr;Y head: a first-order <strong>ANFIS&nbsp;/&nbsp;DCNFIS</strong> neuro-fuzzy system whose rules are inspectable, in place of a linear layer.</p>
+      <p>Test-time intervention follows the paper's CUB protocol: sweep the fraction of concept <em>groups</em> a human corrects (from 0 up to all 28), replace the predicted values with ground truth, re-run the frozen head, and record accuracy at each step.</p>
+    </section>
+
+    <section class="section" id="demo">
+      <div class="section-head"><span class="section-num">03</span><h2>Try it — intervene</h2></div>
+      <p>A simplified concept bottleneck. The model read this bird's concepts, got a few wrong, and so guessed the wrong species. Click <span class="em">Correct</span> on a mispredicted concept to replace the model's value with the truth, and watch the prediction update. That is test-time intervention.</p>
+
+      <div class="demo" id="cbm-demo">
+        <div class="demo-panel">
+          <p class="demo-label">Concepts &mdash; the model's reading</p>
+          <ul class="concept-list" id="concept-list"></ul>
+          <div class="demo-actions">
+            <button type="button" id="correct-all">Correct all</button>
+            <button type="button" id="reset-demo" class="ghost">Reset</button>
+          </div>
+        </div>
+        <div class="demo-panel">
+          <p class="demo-label">Prediction &mdash; species from concepts</p>
+          <div class="pred-card">
+            <div class="pred-name" id="pred-name">&mdash;</div>
+            <div class="pred-bar"><span id="pred-fill"></span></div>
+            <div class="pred-conf" id="pred-conf"></div>
+            <div class="pred-status" id="pred-status"></div>
+          </div>
+          <p class="demo-foot"><span id="corrected-count">0</span> of 3 mispredicted concepts corrected &middot; true species: <strong>Glaucous-winged Gull</strong></p>
+        </div>
+      </div>
+      <p class="demo-disclaimer">Illustrative toy &mdash; 6 concepts, 2 species. The real model uses 112 concepts and 200 species; the measured results are below.</p>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><span class="section-num">04</span><h2>What I found</h2></div>
+      <p>The backbone predicts concepts well, but turning noisy predicted concepts into a species leaves a large gap — and that gap is exactly what intervention is there to close.</p>
+
+      <p class="table-note">Accuracy on CUB-200-2011 (sequential training)</p>
+      <div class="table-wrap">
+      <table>
+        <tbody>
+          <tr><td>Concept (X&rarr;C) accuracy</td><td class="num"><strong>96.9%</strong></td></tr>
+          <tr><td>Label accuracy with predicted concepts</td><td class="num">~76.6%</td></tr>
+          <tr><td>Label accuracy with ground-truth concepts</td><td class="num">~99–100%</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <p class="table-note">Test-time intervention — all 28 concept groups, oracle, mean of 3 seeds</p>
+      <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Concept&rarr;label head</th><th class="num">No intervention</th><th class="num">All groups corrected</th><th class="num">Gain</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Linear (small)</td><td class="num">76.7%</td><td class="num">99.3%</td><td class="num">+22.6</td></tr>
+          <tr><td>DCNFIS (small)</td><td class="num">75.3%</td><td class="num"><strong>99.8%</strong></td><td class="num">+24.5</td></tr>
+          <tr><td>Linear (large, h=512)</td><td class="num">76.6%</td><td class="num"><strong>100.0%</strong></td><td class="num">+23.4</td></tr>
+          <tr><td>DCNFIS (large, k=4)</td><td class="num">75.4%</td><td class="num">99.8%</td><td class="num">+24.4</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <p>Correcting concepts lifts top-1 accuracy by <span class="em">~23 points</span>, all the way to near-perfect. The fuzzy head is competitive with the linear baseline — matching it at large scale and edging ahead at small scale — <strong>while exposing inspectable rules</strong>. The paper's central finding survives the swap.</p>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><span class="section-num">05</span><h2>Beyond the paper</h2></div>
+      <p>Two extensions push on where the fuzzy head might pull away from linear:</p>
+      <p><strong>A 22-concept bottleneck.</strong> Intervention on a compact 22-concept, 7-group subset instead of all 112 attributes — a harder regime where each correction carries more weight.</p>
+      <p><strong>Annotation-uncertainty concepts.</strong> Supervising concepts with graded annotator-certainty targets drawn from CUB's own certainty fields, to test whether softer, more honest labels separate ANFIS from a linear head.</p>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><span class="section-num">06</span><h2>Why it matters</h2></div>
+      <p>In high-stakes settings, a model you can interrogate and correct is often worth more than a slightly more accurate black box. This project shows that a neuro-fuzzy concept&rarr;label head keeps the intervention benefits of concept bottleneck models intact — a human in the loop still drives accuracy to near-perfect — while adding rule-level interpretability on top. The lesson it points to: look at the concepts the model exposes, and let people fix them, before trusting the label.</p>
+    </section>
+
+  </main>
+
+  <footer class="foot">
+    <span>Built by Kaaustaaub Shankar</span>
+    <span>Based on <a href="https://arxiv.org/abs/2007.04612" target="_blank" rel="noopener">Koh et al., Concept Bottleneck Models (2020)</a> · <a href="https://github.com/KaaustaaubShankar/InterventionCBM" target="_blank" rel="noopener">source on GitHub</a></span>
+  </footer>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>
