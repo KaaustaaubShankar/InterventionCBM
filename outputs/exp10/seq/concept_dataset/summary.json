@@ -1,0 +1,42 @@
+{
+  "checkpoint": "outputs/exp10/seq/seed_1_linear/stage1/best_model_1.pth",
+  "n_concepts": 22,
+  "concept_indices": [
+    0,
+    1,
+    2,
+    3,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    51,
+    52,
+    76,
+    77,
+    86,
+    87,
+    88,
+    99,
+    100,
+    101
+  ],
+  "splits": {
+    "train": {
+      "n_samples": 4796,
+      "concept_acc": 97.5823
+    },
+    "val": {
+      "n_samples": 1198,
+      "concept_acc": 97.7007
+    },
+    "test": {
+      "n_samples": 5794,
+      "concept_acc": 93.8777
+    }
+  }
+}

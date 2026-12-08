@@ -1,0 +1,23 @@
+{
+  "data_dir": "data/class_attr_data_10",
+  "image_root": "data/CUB_200_2011",
+  "log_dir": "outputs/exp9/seed_3_linear",
+  "skip_stage1": true,
+  "stage1_ckpt": "outputs/exp9/seed_1_linear/stage1/best_model_1.pth",
+  "s1_lr": 0.01,
+  "s1_weight_decay": 4e-05,
+  "concept_label_source": "class",
+  "freeze_backbone": false,
+  "concept_indices": "0,1,2,3,37,38,39,40,41,42,43,44,51,52,76,77,86,87,88,99,100,101",
+  "classifier": "linear",
+  "num_rules": 1,
+  "hidden_dim": 0,
+  "s2_lr": 0.001,
+  "s2_weight_decay": 4e-05,
+  "use_trainval": true,
+  "epochs": 1000,
+  "batch_size": 64,
+  "scheduler_step": 1000,
+  "num_workers": 4,
+  "seed": 3
+}
